@@ -18,7 +18,6 @@ class MainActivity : ComponentActivity(), MotionStreamer.Listener {
   private lateinit var prefs: SharedPreferences
   private val ui = mutableStateOf(UiState())
 
-  /** True once the user typed an IP and pressed Connect; discovery then won't override it. */
   private var manualPinned = false
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -27,9 +26,13 @@ class MainActivity : ComponentActivity(), MotionStreamer.Listener {
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     prefs = getSharedPreferences("hilt", MODE_PRIVATE)
     streamer = MotionStreamer(this, this)
+    val rumbleOn = prefs.getBoolean("rumble", true)
+    streamer.haptics.rumbleEnabled = rumbleOn
     ui.value = ui.value.copy(
       ipInput = prefs.getString("ip", "") ?: "",
       sensorOk = streamer.hasOrientationSensor,
+      hasLinearAccel = streamer.hasLinearAccelSensor,
+      rumbleOn = rumbleOn,
     )
 
     setContent {
@@ -40,14 +43,21 @@ class MainActivity : ComponentActivity(), MotionStreamer.Listener {
           onConnect = ::connectManual,
           onRecenter = {
             streamer.recenter()
-            streamer.vibrate(120, 15)
+            streamer.haptics.playUiTap(140, 16)
           },
           onToggleBlade = {
             streamer.bladeOn = !streamer.bladeOn
             ui.value = ui.value.copy(bladeOn = streamer.bladeOn)
-            streamer.vibrate(200, 30)
+            streamer.haptics.playEvent(HapticEngine.EVENT_IGNITE, 220, 80)
           },
           onAbility = { held -> streamer.abilityHeld = held },
+          onToggleRumble = {
+            val next = !ui.value.rumbleOn
+            streamer.haptics.rumbleEnabled = next
+            prefs.edit().putBoolean("rumble", next).apply()
+            ui.value = ui.value.copy(rumbleOn = next)
+            streamer.haptics.playUiTap(120, 14)
+          },
         )
       }
     }
@@ -68,7 +78,10 @@ class MainActivity : ComponentActivity(), MotionStreamer.Listener {
     if (ip.isBlank()) return
     manualPinned = true
     prefs.edit().putString("ip", ip).apply()
-    streamer.target = InetSocketAddress(ip, MotionStreamer.GAME_PORT)
+    Thread {
+      val addr = InetSocketAddress(ip, MotionStreamer.GAME_PORT)
+      streamer.target = addr
+    }.start()
     ui.value = ui.value.copy(target = ip)
   }
 

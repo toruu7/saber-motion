@@ -12,6 +12,7 @@ signal rescan_pressed
 signal blade_color_pressed
 signal speed_pressed
 signal zen_pressed
+signal thrusts_pressed
 signal beatsaver_open_pressed
 signal beatsaver_search_submitted(query: String)
 signal beatsaver_download_pressed(entry: Dictionary)
@@ -47,6 +48,8 @@ var _selected_idx := 0
 var _btn_color: Button
 var _btn_speed: Button
 var _btn_zen: Button
+var _btn_thrusts: Button
+var _btn_pause_thrusts: Button
 
 # BeatSaver Browser
 var _bs_panel: PanelContainer
@@ -201,9 +204,13 @@ func _build_song_select() -> void:
 	_btn_speed.pressed.connect(func(): speed_pressed.emit())
 	mod_row.add_child(_btn_speed)
 
-	_btn_zen = _button("ARROWS: ON", C_MAG, Vector2(155, 40), 14)
+	_btn_zen = _button("ARROWS: ON", C_MAG, Vector2(145, 40), 14)
 	_btn_zen.pressed.connect(func(): zen_pressed.emit())
 	mod_row.add_child(_btn_zen)
+
+	_btn_thrusts = _button("THRUSTS: ON", C_CYAN, Vector2(145, 40), 14)
+	_btn_thrusts.pressed.connect(func(): thrusts_pressed.emit())
+	mod_row.add_child(_btn_thrusts)
 
 	var sp2 := Control.new()
 	sp2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -381,9 +388,13 @@ func _build_pause_menu() -> void:
 		["CALIBRATE OFFSET", C_MAG, func(): calibrate_pressed.emit()],
 		["SONG SELECT", C_DIM, func(): back_to_songs_pressed.emit()],
 	]:
-		var b := _button(item[0], item[1], Vector2(360, 48), 18)
+		var b := _button(item[0], item[1], Vector2(360, 44), 17)
 		b.pressed.connect(item[2])
 		vb.add_child(b)
+
+	_btn_pause_thrusts = _button("6D THRUSTS: ON", C_CYAN, Vector2(360, 42), 16)
+	_btn_pause_thrusts.pressed.connect(func(): thrusts_pressed.emit())
+	vb.add_child(_btn_pause_thrusts)
 
 	var ml := _label(14, C_DIM, false)
 	ml.text = "Music Volume"
@@ -501,11 +512,14 @@ func hide_all_screens() -> void:
 	_calib_panel.visible = false
 
 
-func update_modifiers(color_name: String, color_val: Color, speed: float, zen: bool) -> void:
+func update_modifiers(color_name: String, color_val: Color, speed: float, zen: bool, thrusts := true) -> void:
 	_btn_color.text = "BLADE: %s" % color_name
 	_btn_color.add_theme_stylebox_override("normal", _style_box(C_CARD, color_val, 2, 10))
 	_btn_speed.text = "SPEED: %sx" % str(speed)
 	_btn_zen.text = "ZEN (NO ARROWS)" if zen else "ARROWS: ON"
+	_btn_thrusts.text = "THRUSTS: ON" if thrusts else "THRUSTS: OFF"
+	if _btn_pause_thrusts != null:
+		_btn_pause_thrusts.text = "6D THRUSTS: ON" if thrusts else "6D THRUSTS: OFF"
 
 
 func show_song_select(songs: Array, selected: int, warnings: PackedStringArray, scores: Dictionary) -> void:

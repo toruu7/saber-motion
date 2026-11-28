@@ -47,6 +47,8 @@ data class UiState(
   val ipInput: String = "",
   val bladeOn: Boolean = true,
   val sensorOk: Boolean = true,
+  val hasLinearAccel: Boolean = false,
+  val rumbleOn: Boolean = true,
 )
 
 private val Bg = Color(0xFF05070B)
@@ -63,6 +65,7 @@ fun HiltScreen(
   onRecenter: () -> Unit,
   onToggleBlade: () -> Unit,
   onAbility: (Boolean) -> Unit,
+  onToggleRumble: () -> Unit,
 ) {
   Column(
     modifier = Modifier
@@ -87,13 +90,27 @@ fun HiltScreen(
       Text(label, color = dot, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     }
     Spacer(Modifier.height(6.dp))
+    val accelTag = if (state.hasLinearAccel) " · 6D Thrust" else ""
     val detail = when {
       !state.sensorOk -> "This phone has no rotation-vector sensor."
       state.target == null -> "Looking for the PC game on this Wi-Fi…"
-      state.linked -> "PC ${state.target} · ${state.rateHz} Hz"
-      else -> "Streaming to ${state.target} · ${state.rateHz} Hz · waiting for PC reply (firewall?)"
+      state.linked -> "PC ${state.target} · ${state.rateHz} Hz$accelTag"
+      else -> "Streaming to ${state.target} · ${state.rateHz} Hz · waiting for PC reply"
     }
     Text(detail, color = Dim, fontSize = 13.sp, modifier = Modifier.fillMaxWidth())
+
+    Spacer(Modifier.height(10.dp))
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+      Button(
+        onClick = onToggleRumble,
+        colors = ButtonDefaults.buttonColors(
+          containerColor = if (state.rumbleOn) Cyan.copy(alpha = 0.25f) else Color(0xFF141A24),
+          contentColor = if (state.rumbleOn) Cyan else Dim,
+        ),
+      ) {
+        Text(if (state.rumbleOn) "SWING RUMBLE: ON" else "SWING RUMBLE: OFF", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+      }
+    }
 
     Spacer(Modifier.height(12.dp))
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {

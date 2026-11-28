@@ -84,7 +84,7 @@ func _on_drone_charge() -> void:
 
 
 func _on_bolt_blocked(b: BoltScript, point: Vector3, saber: Node3D, link: Node, sfx: Node) -> void:
-	saber.flash()
+	saber.trigger_impact(Vector3(0, 0, 1), 0.9, true)
 	b.deflected = true
 	b.position = point
 	b.prev_pos = point

@@ -21,6 +21,7 @@ var tutorial_seen := false
 var blade_color_idx := 0
 var speed_idx := 1 # 1.0x
 var zen_no_arrows := false
+var thrusts_enabled := true
 var high_scores: Dictionary = {} # song_key -> {"score": int, "acc": float, "rank": String}
 
 
@@ -37,6 +38,7 @@ func load_from_disk() -> void:
 	blade_color_idx = clampi(int(cfg.get_value("style", "blade_color_idx", 0)), 0, BLADE_PRESETS.size() - 1)
 	speed_idx = clampi(int(cfg.get_value("mods", "speed_idx", 1)), 0, SPEED_OPTIONS.size() - 1)
 	zen_no_arrows = bool(cfg.get_value("mods", "zen_no_arrows", false))
+	thrusts_enabled = bool(cfg.get_value("mods", "thrusts_enabled", true))
 	if cfg.has_section("scores"):
 		for k in cfg.get_section_keys("scores"):
 			var v = cfg.get_value("scores", k, {})
@@ -55,6 +57,7 @@ func save_to_disk() -> void:
 	cfg.set_value("style", "blade_color_idx", blade_color_idx)
 	cfg.set_value("mods", "speed_idx", speed_idx)
 	cfg.set_value("mods", "zen_no_arrows", zen_no_arrows)
+	cfg.set_value("mods", "thrusts_enabled", thrusts_enabled)
 	for k in high_scores.keys():
 		cfg.set_value("scores", k, high_scores[k])
 	cfg.save(PATH)
@@ -85,6 +88,11 @@ func cycle_speed() -> void:
 
 func toggle_zen() -> void:
 	zen_no_arrows = not zen_no_arrows
+	save_to_disk()
+
+
+func toggle_thrusts() -> void:
+	thrusts_enabled = not thrusts_enabled
 	save_to_disk()
 
 

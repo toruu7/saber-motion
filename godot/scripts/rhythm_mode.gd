@@ -250,6 +250,7 @@ func step(dt: float, saber: Node3D, link: Node, sfx: Node, using_phone: bool, sa
 						_arc_tick_t = 0.0
 						score += 5 * multiplier()
 						_hit_surge = maxf(_hit_surge, 0.3)
+						link.send_haptic(MotionLinkScript.Haptic.ARC_TICK, 150, 12)
 
 	_prev_plane_xy = cur_plane_xy
 	if has_s2:
@@ -331,7 +332,6 @@ func _judge_cut(blk: BlockScript, point: Vector3, dt_hit: float, saber: Node3D, 
 	var timing_ms := dt_hit * 1000.0
 	var speed_ok := eff_speed >= min_spd
 	var dir_ok := is_dot or angle_err_deg <= MAX_ANGLE_ERR_DEG
-	saber.flash()
 
 	if speed_ok and dir_ok:
 		var angle_pts := 45.0 if is_dot else 45.0 * clampf(1.0 - angle_err_deg / MAX_ANGLE_ERR_DEG, 0.0, 1.0)
@@ -344,6 +344,7 @@ func _judge_cut(blk: BlockScript, point: Vector3, dt_hit: float, saber: Node3D, 
 		good_cuts += 1
 		score += cut_pts * multiplier()
 		var cut_dir_v := swipe_xy if swipe_xy.length() > 0.01 else blk.expected_cut_vec()
+		saber.trigger_impact(Vector3(cut_dir_v.x, cut_dir_v.y, 0.0), clampf(float(cut_pts) / 90.0, 0.4, 1.15), true)
 		blk.spawn_sliced_halves(self, cut_dir_v)
 		_spawn_slash_line(point, cut_dir_v, Color(1.0, 0.9, 0.45) if cut_pts >= 85 else Color(0.55, 0.96, 1.0))
 		var col := Color(1.0, 0.85, 0.35) if cut_pts >= 85 else Color(0.4, 0.92, 1.0)
@@ -354,16 +355,18 @@ func _judge_cut(blk: BlockScript, point: Vector3, dt_hit: float, saber: Node3D, 
 		if multiplier() >= 4:
 			fov_kick.emit(1.6 if multiplier() >= 8 else 0.9)
 		sfx.play("slice_good", null, -4.0, randf_range(0.95, 1.05))
+		var hap_amp := clampi(150 + int(cut_pts * 1.05), 160, 255)
 		if is_p2:
-			link.send_haptic_2(MotionLinkScript.Haptic.SLASH, 220, 30)
+			link.send_haptic_2(MotionLinkScript.Haptic.SLASH, hap_amp, 35)
 		else:
-			link.send_haptic(MotionLinkScript.Haptic.SLASH, 220, 30)
+			link.send_haptic(MotionLinkScript.Haptic.SLASH, hap_amp, 35)
 		cut_feedback.emit("%d" % cut_pts, col)
 		last_cut_debug = {"timing_ms": int(timing_ms), "speed": snappedf(eff_speed, 0.1), "ang_deg": int(angle_err_deg), "res": "GOOD %d" % cut_pts}
 	else:
 		combo = 0
 		bad_cuts += 1
 		var reason := "TOO SLOW" if not speed_ok else "WRONG DIR"
+		saber.trigger_impact(Vector3(0, 0, 1), 0.95, false)
 		_spawn_sparks(point, Color(1.0, 0.35, 0.2), 16)
 		_music_boost_t = 0.0
 		_music_muffle_t = 0.45

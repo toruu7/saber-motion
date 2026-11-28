@@ -15,10 +15,11 @@ const MAGIC := 0x53
 const TYPE_STATE := 1
 const TYPE_FEEDBACK := 2
 const STATE_SIZE := 36
+const STATE_SIZE_V2 := 48
 const TIMEOUT_S := 1.0
 const SMOOTH_TAU := 0.010
 
-enum Haptic { HEARTBEAT = 0, IGNITE = 1, BLOCK = 2, DEFLECT = 3, PLAYER_HIT = 4, SLASH = 5 }
+enum Haptic { HEARTBEAT = 0, IGNITE = 1, BLOCK = 2, DEFLECT = 3, PLAYER_HIT = 4, SLASH = 5, ARC_TICK = 6 }
 
 # Primary phone (Right saber)
 var connected := false
@@ -28,6 +29,8 @@ var bound_ok := false
 var blade_on := true
 var ability_held := false
 var gyro := Vector3.ZERO
+var lin_accel := Vector3.ZERO
+var pkt_size := 0
 var packet_rate := 0.0
 var local_ips := PackedStringArray()
 
@@ -37,6 +40,8 @@ var phone2_ip := ""
 var phone2_port := 0
 var blade_on_2 := true
 var gyro_2 := Vector3.ZERO
+var lin_accel_2 := Vector3.ZERO
+var pkt_size_2 := 0
 
 var _sock := PacketPeerUDP.new()
 var _beacon := PacketPeerUDP.new()
@@ -72,10 +77,14 @@ func _process(delta: float) -> void:
 	if connected and now - float(_p1["recv"]) > TIMEOUT_S:
 		connected = false
 		gyro = Vector3.ZERO
+		lin_accel = Vector3.ZERO
+		pkt_size = 0
 		phone_disconnected.emit()
 	if connected_2 and now - float(_p2["recv"]) > TIMEOUT_S:
 		connected_2 = false
 		gyro_2 = Vector3.ZERO
+		lin_accel_2 = Vector3.ZERO
+		pkt_size_2 = 0
 		phone2_disconnected.emit()
 
 	var a := 1.0 - exp(-real_dt / SMOOTH_TAU)
@@ -134,12 +143,21 @@ func _apply_slot(slot: Dictionary, pkt: PackedByteArray, ip: String, port: int, 
 		return
 	slot["raw"] = q.normalized()
 	var g := Vector3(pkt.decode_float(24), pkt.decode_float(32), -pkt.decode_float(28))
+	if not g.is_finite():
+		g = Vector3.ZERO
+	var a := Vector3.ZERO
+	if pkt.size() >= STATE_SIZE_V2:
+		var raw_a := Vector3(pkt.decode_float(36), pkt.decode_float(44), -pkt.decode_float(40))
+		if raw_a.is_finite():
+			a = raw_a
 	var buttons: int = pkt[3]
 	var rc: int = pkt[2]
 	var first := not cur_conn or new_source
 
 	if primary:
 		gyro = g
+		lin_accel = a
+		pkt_size = pkt.size()
 		if first:
 			phone_ip = ip
 			phone_port = port
@@ -162,6 +180,8 @@ func _apply_slot(slot: Dictionary, pkt: PackedByteArray, ip: String, port: int, 
 			recenter_pressed.emit()
 	else:
 		gyro_2 = g
+		lin_accel_2 = a
+		pkt_size_2 = pkt.size()
 		if first:
 			phone2_ip = ip
 			phone2_port = port

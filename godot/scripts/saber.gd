@@ -1,6 +1,9 @@
 extends Node3D
-## First-person lightsaber: hilt + layered glowing blade + swing trail.
-## Blade points along local -Z. Exposes previous/current blade segment for swept collision.
+## First-person lightsaber with strict Logical vs. Visual separation:
+## - Root transform (position/quaternion) and base_now/tip_now/sweep_test are 100% rigid & 1:1
+##   with player input so rhythm hit detection never suffers recoil lag.
+## - Child _visual_rig carries critically damped impact recoil (< 75 ms recovery) and shader
+##   blade flex driven by angular swing velocity for tactile physical weight.
 
 const CoreShader := preload("res://shaders/core.gdshader")
 const GlowShader := preload("res://shaders/glow.gdshader")
@@ -22,6 +25,7 @@ var tip_prev := Vector3.ZERO
 var base_now := Vector3.ZERO
 var tip_now := Vector3.ZERO
 
+var _visual_rig: Node3D
 var _blade: Node3D
 var _core_mat: ShaderMaterial
 var _mid_mat: ShaderMaterial
@@ -35,8 +39,15 @@ var _target_ext := 1.0
 var _flash := 0.0
 var _first := true
 
+# Render-only secondary motion (zero effect on collision)
+var _recoil_pos := Vector3.ZERO
+var _recoil_rot := Vector3.ZERO
+var _bend_xy := Vector2.ZERO
+
 
 func _ready() -> void:
+	_visual_rig = Node3D.new()
+	add_child(_visual_rig)
 	_build_hilt()
 	_build_blade()
 	_trail = MeshInstance3D.new()
@@ -57,7 +68,6 @@ func _metal(c: Color, metallic: float, rough: float) -> StandardMaterial3D:
 	return m
 
 
-## Cylinder spanning local z from z_back to z_front (more negative = toward blade).
 func _add_cyl(parent: Node3D, r_front: float, r_back: float, z_back: float, z_front: float, mat: Material) -> MeshInstance3D:
 	var cm := CylinderMesh.new()
 	cm.top_radius = r_front
@@ -68,7 +78,7 @@ func _add_cyl(parent: Node3D, r_front: float, r_back: float, z_back: float, z_fr
 	var mi := MeshInstance3D.new()
 	mi.mesh = cm
 	mi.material_override = mat
-	mi.rotation.x = -PI * 0.5 # +Y (top) -> -Z
+	mi.rotation.x = -PI * 0.5
 	mi.position.z = (z_back + z_front) * 0.5
 	parent.add_child(mi)
 	return mi
@@ -78,13 +88,13 @@ func _build_hilt() -> void:
 	var chrome := _metal(Color(0.74, 0.75, 0.78), 1.0, 0.16)
 	var dark := _metal(Color(0.04, 0.04, 0.05), 0.2, 0.6)
 	var gun := _metal(Color(0.2, 0.21, 0.24), 0.9, 0.32)
-	_add_cyl(self, 0.019, 0.022, 0.235, 0.205, chrome) # pommel
-	_add_cyl(self, 0.017, 0.017, 0.205, 0.055, dark) # grip
+	_add_cyl(_visual_rig, 0.019, 0.022, 0.235, 0.205, chrome)
+	_add_cyl(_visual_rig, 0.017, 0.017, 0.205, 0.055, dark)
 	for i in 6:
 		var z := 0.19 - i * 0.024
-		_add_cyl(self, 0.0188, 0.0188, z, z - 0.007, gun) # grip ridges
-	_add_cyl(self, 0.0195, 0.0195, 0.055, -0.035, chrome) # body
-	_add_cyl(self, 0.026, 0.02, -0.035, BLADE_START, gun) # emitter shroud
+		_add_cyl(_visual_rig, 0.0188, 0.0188, z, z - 0.007, gun)
+	_add_cyl(_visual_rig, 0.0195, 0.0195, 0.055, -0.035, chrome)
+	_add_cyl(_visual_rig, 0.026, 0.02, -0.035, BLADE_START, gun)
 	var btn := MeshInstance3D.new()
 	var bm := BoxMesh.new()
 	bm.size = Vector3(0.008, 0.006, 0.016)
@@ -96,7 +106,7 @@ func _build_hilt() -> void:
 	bmat.emission_energy_multiplier = 1.5
 	btn.material_override = bmat
 	btn.position = Vector3(0.0, 0.021, 0.015)
-	add_child(btn)
+	_visual_rig.add_child(btn)
 
 
 func _shader_mat(shader: Shader, color: Color, intensity: float, falloff := 1.0, alpha := 1.0) -> ShaderMaterial:
@@ -115,7 +125,7 @@ func _add_capsule(parent: Node3D, radius: float, height: float, mat: Material) -
 	cm.radius = radius
 	cm.height = height
 	cm.radial_segments = 24
-	cm.rings = 6
+	cm.rings = 8
 	var mi := MeshInstance3D.new()
 	mi.mesh = cm
 	mi.material_override = mat
@@ -128,7 +138,7 @@ func _add_capsule(parent: Node3D, radius: float, height: float, mat: Material) -
 func _build_blade() -> void:
 	_blade = Node3D.new()
 	_blade.position.z = BLADE_START
-	add_child(_blade)
+	_visual_rig.add_child(_blade)
 	_core_mat = _shader_mat(CoreShader, Color(0.9, 0.97, 1.0), 2.6)
 	_mid_mat = _shader_mat(GlowShader, blade_color.lerp(Color.WHITE, 0.35), 2.4, 0.8, 0.9)
 	_glow_mat = _shader_mat(GlowShader, blade_color, 2.0, 1.8, 0.75)
@@ -169,6 +179,24 @@ func update_pose(q: Quaternion, hand: Vector3, dt: float, gyro_speed: float) -> 
 	swing_speed = lerpf(swing_speed, maxf(inst, gyro_speed), 1.0 - exp(-d * 30.0))
 	tip_velocity = (tip_now - tip_prev) / d
 	base_velocity = (base_now - base_prev) / d
+
+	# Render-only secondary motion: fast recoil decay (< 75 ms, faster on rapid reverse swings)
+	var decay := 36.0 + minf(swing_speed * 2.5, 25.0)
+	var k_rec := 1.0 - exp(-d * decay)
+	_recoil_pos = _recoil_pos.lerp(Vector3.ZERO, k_rec)
+	_recoil_rot = _recoil_rot.lerp(Vector3.ZERO, k_rec)
+	_visual_rig.position = _recoil_pos
+	_visual_rig.rotation = _recoil_rot
+
+	# Shader-driven blade tip whip/flex lagging slightly behind tip velocity in blade-local XY
+	var local_vel := basis.inverse() * (tip_velocity - base_velocity)
+	var target_bend := Vector2(-local_vel.x, local_vel.y) * 0.0065 * extension
+	if target_bend.length() > 0.065:
+		target_bend = target_bend.normalized() * 0.065
+	_bend_xy = _bend_xy.lerp(target_bend, 1.0 - exp(-d * 28.0))
+	_core_mat.set_shader_parameter("bend_xy", _bend_xy)
+	_mid_mat.set_shader_parameter("bend_xy", _bend_xy)
+	_glow_mat.set_shader_parameter("bend_xy", _bend_xy)
 
 	_flash = maxf(0.0, _flash - dt * 6.0)
 	var boost := 1.0 + _flash * 1.6
@@ -226,8 +254,19 @@ func flash() -> void:
 	_flash = 1.0
 
 
-## Swept test of the blade (prev -> now) against a moving capsule bolt (p0 -> p1).
-## Sub-steps both motions so fast wrist flicks can't tunnel through thin bolts.
+## Render-only impact kick: crisp follow-through on clean slices, heavier bounce-back on bad cuts.
+func trigger_impact(world_cut_dir: Vector3, strength: float, is_good: bool) -> void:
+	_flash = 1.0 if is_good else 0.6
+	var s := clampf(strength, 0.2, 1.2)
+	var local_dir := basis.inverse() * world_cut_dir.normalized() if world_cut_dir.length_squared() > 0.001 else Vector3(0, 0, 1)
+	if is_good:
+		_recoil_pos = Vector3(0.0, 0.0, 0.028 * s)
+		_recoil_rot = Vector3(clampf(-local_dir.y * 0.08 * s, -0.09, 0.09), clampf(local_dir.x * 0.08 * s, -0.09, 0.09), 0.0)
+	else:
+		_recoil_pos = Vector3(0.0, 0.0, 0.055 * s)
+		_recoil_rot = Vector3(0.14 * s, randf_range(-0.08, 0.08) * s, 0.0)
+
+
 func sweep_test(p0: Vector3, p1: Vector3, bolt_dir: Vector3, half_len: float, radius: float) -> Dictionary:
 	for i in SWEEP_STEPS + 1:
 		var t := float(i) / SWEEP_STEPS

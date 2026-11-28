@@ -4,6 +4,7 @@ extends Node3D
 ## and routes cleanly between Song Select, BeatSaver, Rhythm Mode, Tutorial, and Calibration.
 
 const MotionLinkScript := preload("res://scripts/motion_link.gd")
+const SwingArmScript := preload("res://scripts/swing_arm_model.gd")
 const SaberScript := preload("res://scripts/saber.gd")
 const SfxScript := preload("res://scripts/sfx.gd")
 const SettingsScript := preload("res://scripts/settings_store.gd")
@@ -19,6 +20,8 @@ const BASE_FOV := 72.0
 enum Screen { SONG_SELECT, BEATSAVER, RHYTHM, TUTORIAL, CALIBRATE, RESULTS }
 
 var link: MotionLinkScript
+var arm1 := SwingArmScript.new()
+var arm2 := SwingArmScript.new()
 var saber: SaberScript
 var saber2: SaberScript
 var sfx: SfxScript
@@ -89,6 +92,7 @@ func _ready() -> void:
 	link.phone_disconnected.connect(_on_phone_disconnected)
 	link.phone2_connected.connect(_on_phone2_connected)
 	link.phone2_disconnected.connect(_on_phone2_disconnected)
+	link.recenter_pressed.connect(func(): arm1.reset(); arm2.reset())
 	link.blade_toggled.connect(_set_blade)
 
 	beatsaver.search_completed.connect(_on_bs_search_done)
@@ -103,6 +107,7 @@ func _ready() -> void:
 	hud.blade_color_pressed.connect(_on_cycle_color)
 	hud.speed_pressed.connect(_on_cycle_speed)
 	hud.zen_pressed.connect(_on_toggle_zen)
+	hud.thrusts_pressed.connect(_on_toggle_thrusts)
 	hud.beatsaver_open_pressed.connect(_enter_beatsaver)
 	hud.beatsaver_search_submitted.connect(_on_bs_search)
 	hud.beatsaver_download_pressed.connect(_on_bs_download)
@@ -129,18 +134,6 @@ func _ready() -> void:
 		_enter_song_select()
 
 
-## Google Daydream-style 3-DOF SwingArmModel: splits controller rotation across
-## shoulder (22%) -> elbow (40%) -> wrist (38%) so the hilt sweeps naturally across space.
-func _swing_arm_hand(q: Quaternion, side: float) -> Vector3:
-	var shoulder := CAM_POS + Vector3(side * 0.14, -0.24, -0.14)
-	var q_sh := Quaternion.IDENTITY.slerp(q, 0.24)
-	var elbow := shoulder + q_sh * Vector3(0.0, -0.10, -0.20)
-	var q_el := Quaternion.IDENTITY.slerp(q, 0.62)
-	return elbow + q_el * Vector3(0.0, 0.04, -0.22)
-
-
-# ---------------------------------------------------------------- mode routing
-
 func _ensure_rhythm_arena() -> void:
 	if tutorial != null:
 		tutorial.queue_free()
@@ -154,8 +147,16 @@ func _ensure_rhythm_arena() -> void:
 
 
 func _refresh_modifiers_ui() -> void:
-	hud.update_modifiers(settings.blade_color_name(), settings.blade_color(), settings.song_speed(), settings.zen_no_arrows)
+	hud.update_modifiers(settings.blade_color_name(), settings.blade_color(), settings.song_speed(), settings.zen_no_arrows, settings.thrusts_enabled)
 	saber.set_blade_color(settings.blade_color())
+
+
+func _on_toggle_thrusts() -> void:
+	settings.toggle_thrusts()
+	arm1.reset()
+	arm2.reset()
+	_refresh_modifiers_ui()
+	sfx.play("ui")
 
 
 func _on_cycle_color() -> void:
@@ -406,7 +407,7 @@ func _process(delta: float) -> void:
 		q = _mouse_orientation()
 
 	var side := 1.0 if link.connected_2 else 0.0
-	var hand := _swing_arm_hand(q, side)
+	var hand := arm1.compute_hand_pos(CAM_POS, q, link.gyro, link.lin_accel, delta, side, settings.thrusts_enabled and link.connected)
 	saber.update_pose(q, hand, delta, gyro_spd)
 
 	if link.connected_2:
@@ -414,7 +415,8 @@ func _process(delta: float) -> void:
 		if saber2.active != link.blade_on_2:
 			saber2.set_ignited(link.blade_on_2)
 		var q2 := link.get_orientation_2()
-		saber2.update_pose(q2, _swing_arm_hand(q2, -1.0), delta, link.gyro_2.length())
+		var hand2 := arm2.compute_hand_pos(CAM_POS, q2, link.gyro_2, link.lin_accel_2, delta, -1.0, settings.thrusts_enabled)
+		saber2.update_pose(q2, hand2, delta, link.gyro_2.length())
 	else:
 		saber2.visible = false
 
@@ -495,9 +497,10 @@ func _debug_text() -> String:
 	if rhythm == null:
 		return ""
 	var c := rhythm.conductor
-	return "song_t=%.3f  audio=%.3f  out_lat=%dms  offset=%+dms\nudp=%.0fHz  swing=%.1f rad/s\nlast_cut=%s" % [
+	return "song_t=%.3f  audio=%.3f  out_lat=%dms  offset=%+dms\nudp=%.0fHz (%dB)  swing=%.1f rad/s  lin_acc=%.1f  reach=%s\nlast_cut=%s" % [
 		c.song_time, c.last_raw_audio_pos, int(c.last_output_latency * 1000.0),
-		int(c.user_offset_s * 1000.0), link.packet_rate, saber.swing_speed, str(rhythm.last_cut_debug)]
+		int(c.user_offset_s * 1000.0), link.packet_rate, link.pkt_size, saber.swing_speed,
+		arm1.last_world_accel.length(), str(arm1.reach_offset.snapped(Vector3(0.01, 0.01, 0.01))), str(rhythm.last_cut_debug)]
 
 
 func _set_blade(on: bool) -> void:

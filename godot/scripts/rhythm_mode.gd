@@ -206,8 +206,9 @@ func step(dt: float, saber: Node3D, link: Node, sfx: Node, using_phone: bool, sa
 			add_child(blk)
 			var lp := lane_to_world(int(nd["x"]), int(nd["y"]))
 			var cut_d := 8 if zen_no_arrows else int(nd["cut"])
-			blk.setup(float(nd["time"]), cut_d, lp)
-			var pos0 := Vector3(lp.x, lp.y, HIT_PLANE_Z - (blk.note_time - t) * _njs)
+			var b_col := int(nd.get("color", 0 if int(nd["x"]) <= 1 else 1))
+			blk.setup(float(nd["time"]), cut_d, lp, b_col)
+			var pos0 := Vector3(lp.x, lp.y - 0.5, HIT_PLANE_Z - (blk.note_time - t) * _njs)
 			blk.position = pos0
 			blk.prev_pos = pos0
 			active_blocks.append(blk)
@@ -216,7 +217,14 @@ func step(dt: float, saber: Node3D, link: Node, sfx: Node, using_phone: bool, sa
 			var blk: BlockScript = active_blocks[i]
 			var dt_hit := blk.note_time - t
 			blk.prev_pos = blk.position
-			blk.position = Vector3(blk.lane_pos.x, blk.lane_pos.y, HIT_PLANE_Z - dt_hit * _njs)
+			# Beat Saber signature jump-in: rise smoothly from below the lane during initial spawn
+			var spawn_age := SPAWN_LEAD_S - dt_hit
+			var jump_k := clampf(spawn_age / 0.42, 0.0, 1.0)
+			var ease_k := 1.0 - pow(1.0 - jump_k, 3.0)
+			var y_off := (1.0 - ease_k) * -0.55
+			var sc := 0.55 + 0.45 * ease_k
+			blk.scale = Vector3(sc, sc, sc)
+			blk.position = Vector3(blk.lane_pos.x, blk.lane_pos.y + y_off, HIT_PLANE_Z - dt_hit * _njs)
 
 			if absf(dt_hit) <= HIT_WINDOW_S:
 				var hit_res := _check_saber_hit(blk, dt_hit, saber, _prev_plane_xy, cur_plane_xy, _plane_hist, using_phone, false)
@@ -354,7 +362,7 @@ func _judge_cut(blk: BlockScript, point: Vector3, dt_hit: float, saber: Node3D, 
 		_hit_surge = 0.75
 		if multiplier() >= 4:
 			fov_kick.emit(1.6 if multiplier() >= 8 else 0.9)
-		sfx.play("slice_good", null, -4.0, randf_range(0.95, 1.05))
+		sfx.play("slice_good", null, -0.5, randf_range(0.96, 1.04))
 		var hap_amp := clampi(150 + int(cut_pts * 1.05), 160, 255)
 		if is_p2:
 			link.send_haptic_2(MotionLinkScript.Haptic.SLASH, hap_amp, 35)

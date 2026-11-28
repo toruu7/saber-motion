@@ -119,16 +119,18 @@ func _parse_song_folder(folder: String, is_builtin: bool) -> Dictionary:
 	if typeof(maps) != TYPE_ARRAY or maps.is_empty():
 		return {}
 
-	# Pick a single approachable difficulty (prefer Normal/Hard rank 3..5, else first)
+	# Pick the most approachable rhythm difficulty (prefer Easy=1 or Normal=3 so songs feel like
+	# classic playable Beat Saber rather than overwhelming Expert+ spam)
 	var chosen_map: Dictionary = maps[0]
-	var best_dist := 999
+	var best_score := 999
 	for m in maps:
 		if typeof(m) != TYPE_DICTIONARY:
 			continue
 		var rank := int(m.get("_difficultyRank", 3))
-		var d := absi(rank - 3)
-		if d < best_dist:
-			best_dist = d
+		# Preference order: Normal (3) -> Easy (1) -> Hard (5) -> Expert (7)
+		var sc := 0 if rank == 3 else (1 if rank == 1 else (3 if rank == 5 else rank))
+		if sc < best_score:
+			best_score = sc
 			chosen_map = m
 
 	var chart_name := str(chosen_map.get("_beatmapFilename", ""))
@@ -137,10 +139,10 @@ func _parse_song_folder(folder: String, is_builtin: bool) -> Dictionary:
 		scan_warnings.append("%s: missing chart '%s'" % [title, chart_name])
 		return {}
 
-	var njs := float(chosen_map.get("_noteJumpMovementSpeed", 12.0))
+	var njs := float(chosen_map.get("_noteJumpMovementSpeed", 10.5))
 	if njs <= 0.1:
-		njs = 12.0
-	njs = clampf(njs, 8.0, 18.0)
+		njs = 10.5
+	njs = clampf(njs, 9.0, 12.5)
 
 	var notes := _parse_chart(chart_path, bpm, time_offset, is_standard_fallback)
 	if notes.is_empty():
@@ -164,43 +166,58 @@ func _parse_song_folder(folder: String, is_builtin: bool) -> Dictionary:
 	}
 
 
-func _parse_chart(path: String, bpm: float, offset_s: float, filter_right_hand: bool) -> Array[Dictionary]:
+func _parse_chart(path: String, bpm: float, offset_s: float, merge_two_hand: bool) -> Array[Dictionary]:
 	var data = JSON.parse_string(FileAccess.get_file_as_string(path))
 	if typeof(data) != TYPE_DICTIONARY:
 		return []
 	var sec_per_beat := 60.0 / bpm
-	var out: Array[Dictionary] = []
+	var raw: Array[Dictionary] = []
 
 	if data.has("_notes") and typeof(data["_notes"]) == TYPE_ARRAY:
-		# Beat Saber v2 schema
+		# Beat Saber v2 schema — keep BOTH Red (0) and Blue (1) so 100% of the song's rhythm stays intact!
 		for n in data["_notes"]:
 			if typeof(n) != TYPE_DICTIONARY:
 				continue
 			var ntype := int(n.get("_type", 1))
-			if ntype == 3:
+			if ntype != 0 and ntype != 1:
 				continue # skip bombs
-			if filter_right_hand and ntype != 1:
-				continue
 			var beat := float(n.get("_time", 0.0))
 			var col := clampi(int(n.get("_lineIndex", 1)), 0, 3)
 			var row := clampi(int(n.get("_lineLayer", 1)), 0, 2)
 			var cut := _no_diagonals(clampi(int(n.get("_cutDirection", 8)), 0, 8))
-			out.append({"beat": beat, "time": beat * sec_per_beat + offset_s, "x": col, "y": row, "cut": cut})
+			raw.append({"beat": beat, "time": beat * sec_per_beat + offset_s, "x": col, "y": row, "cut": cut, "color": ntype})
 	elif data.has("colorNotes") and typeof(data["colorNotes"]) == TYPE_ARRAY:
 		# Beat Saber v3 schema
 		for n in data["colorNotes"]:
 			if typeof(n) != TYPE_DICTIONARY:
 				continue
 			var col_type := int(n.get("c", 1))
-			if filter_right_hand and col_type != 1:
+			if col_type != 0 and col_type != 1:
 				continue
 			var beat := float(n.get("b", 0.0))
 			var col := clampi(int(n.get("x", 1)), 0, 3)
 			var row := clampi(int(n.get("y", 1)), 0, 2)
 			var cut := _no_diagonals(clampi(int(n.get("d", 8)), 0, 8))
-			out.append({"beat": beat, "time": beat * sec_per_beat + offset_s, "x": col, "y": row, "cut": cut})
+			raw.append({"beat": beat, "time": beat * sec_per_beat + offset_s, "x": col, "y": row, "cut": cut, "color": col_type})
 
-	out.sort_custom(func(a, b): return a["time"] < b["time"])
+	raw.sort_custom(func(a, b): return a["time"] < b["time"])
+	if not merge_two_hand:
+		return raw
+
+	# On Standard two-hand maps, keep every alternating Red + Blue rhythm hit, and only collapse
+	# simultaneous 2-hand chords (< 60 ms apart) into 1 clean block so a single saber can hit every beat!
+	var out: Array[Dictionary] = []
+	for n in raw:
+		if out.is_empty():
+			out.append(n)
+		else:
+			var prev: Dictionary = out[out.size() - 1]
+			if float(n["time"]) - float(prev["time"]) < 0.06:
+				# Keep the right-hand (blue) block on simultaneous chords
+				if int(n["color"]) == 1:
+					out[out.size() - 1] = n
+			else:
+				out.append(n)
 	return out
 
 

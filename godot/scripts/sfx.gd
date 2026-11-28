@@ -140,30 +140,31 @@ func _gen_swing() -> PackedFloat32Array:
 
 
 func _gen_slice(good: bool) -> PackedFloat32Array:
-	# Warm, smooth Beat Saber-style sub-bass boom + silky plasma air whoosh (NO click, NO tik, NO laser chirp)
-	var dur := 0.19 if good else 0.14
+	# Authentic Beat Saber-style weighty percussive "THUK-SHING" slice:
+	# punchy drum-body hit (135 -> 52 Hz) + crisp airy plasma cut (no laser "tuip", no thin "tik")
+	var dur := 0.17 if good else 0.13
 	var out := _buf(dur)
 	var lp1 := 0.0
 	var lp2 := 0.0
+	var hp_prev := 0.0
 	var phase := 0.0
 	for i in out.size():
 		var t := float(i) / RATE
 		var n := _noise()
 		if good:
-			# Smooth 10 ms ramp-in eliminates any harsh "tik/click" transient
-			var attack := minf(1.0, t / 0.010)
-			# Deep warm cinematic bass drum/beat punch (76 -> 42 Hz)
-			var f := 42.0 + 34.0 * exp(-t * 30.0)
+			var attack := minf(1.0, t / 0.005)
+			# 1. Punchy beat-locking drum body (135 -> 52 Hz)
+			var f := 52.0 + 83.0 * exp(-t * 42.0)
 			phase += TAU * f / RATE
-			var boom := sin(phase) * attack * exp(-t * 17.0) * 0.95
-			# Silky band-limited plasma whoosh (soft low-mid air, zero high-frequency click)
-			lp1 += (n - lp1) * 0.14
-			lp2 += (lp1 - lp2) * 0.14
-			var whoosh := lp2 * attack * exp(-t * 14.0) * 0.85
-			out[i] = tanh((boom + whoosh) * 1.15) * 0.82
+			var punch := sin(phase) * attack * exp(-t * 20.0) * 1.0
+			# 2. Band-passed crisp plasma air slice (warm mid-high whoosh, zero high-pitched click)
+			lp1 += (n - lp1) * 0.28
+			var bp := lp1 - hp_prev
+			hp_prev += (lp1 - hp_prev) * 0.08
+			var slice_air := bp * attack * exp(-t * 18.0) * 1.15
+			out[i] = tanh((punch + slice_air) * 1.25) * 0.90
 		else:
-			# Very soft, muted low whiff (no click, no buzz)
-			var attack := minf(1.0, t / 0.012)
+			var attack := minf(1.0, t / 0.010)
 			lp1 += (n - lp1) * 0.06
 			out[i] = tanh(lp1 * attack * exp(-t * 18.0) * 0.7) * 0.55
 	return out

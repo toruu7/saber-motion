@@ -35,6 +35,7 @@ var rhythm: RhythmModeScript
 var tutorial: TutorialModeScript
 var screen: int = Screen.SONG_SELECT
 var selected_song := 0
+var selected_diff := 0
 var autoplay := false
 
 var _fov_boost := 0.0
@@ -98,7 +99,8 @@ func _ready() -> void:
 	beatsaver.search_completed.connect(_on_bs_search_done)
 	beatsaver.download_completed.connect(_on_bs_download_done)
 
-	hud.song_selected.connect(func(i): selected_song = i)
+	hud.song_selected.connect(_on_song_selected)
+	hud.difficulty_selected.connect(func(d): selected_diff = d; sfx.play("ui"))
 	hud.play_pressed.connect(_start_selected_song)
 	hud.tutorial_pressed.connect(_enter_tutorial)
 	hud.skip_tutorial_pressed.connect(_enter_song_select)
@@ -177,6 +179,14 @@ func _on_toggle_zen() -> void:
 	sfx.play("ui")
 
 
+func _on_song_selected(i: int) -> void:
+	selected_song = clampi(i, 0, maxi(library.songs.size() - 1, 0))
+	if not library.songs.is_empty():
+		var s: Dictionary = library.songs[selected_song]
+		selected_diff = int(s.get("default_diff_idx", 0))
+		hud.update_difficulties(s["difficulties"], selected_diff, str(s["id"]), settings.high_scores)
+
+
 func _enter_song_select() -> void:
 	Engine.time_scale = 1.0
 	_ensure_rhythm_arena()
@@ -186,6 +196,10 @@ func _enter_song_select() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_refresh_modifiers_ui()
 	hud.show_song_select(library.songs, selected_song, library.scan_warnings, settings.high_scores)
+	if not library.songs.is_empty():
+		var s: Dictionary = library.songs[clampi(selected_song, 0, library.songs.size() - 1)]
+		selected_diff = clampi(selected_diff, 0, maxi(s["difficulties"].size() - 1, 0))
+		hud.update_difficulties(s["difficulties"], selected_diff, str(s["id"]), settings.high_scores)
 
 
 func _on_rescan() -> void:
@@ -193,6 +207,10 @@ func _on_rescan() -> void:
 	selected_song = clampi(selected_song, 0, maxi(library.songs.size() - 1, 0))
 	sfx.play("ui")
 	hud.show_song_select(library.songs, selected_song, library.scan_warnings, settings.high_scores)
+	if not library.songs.is_empty():
+		var s: Dictionary = library.songs[selected_song]
+		selected_diff = int(s.get("default_diff_idx", 0))
+		hud.update_difficulties(s["difficulties"], selected_diff, str(s["id"]), settings.high_scores)
 
 
 func _enter_beatsaver() -> void:
@@ -274,7 +292,15 @@ func _start_selected_song() -> void:
 		hud.popup("NO SONGS FOUND", Color(1.0, 0.3, 0.3))
 		return
 	_ensure_rhythm_arena()
-	var s: Dictionary = library.songs[clampi(selected_song, 0, library.songs.size() - 1)]
+	var s: Dictionary = library.songs[clampi(selected_song, 0, library.songs.size() - 1)].duplicate()
+	var diffs: Array = s["difficulties"]
+	var d: Dictionary = diffs[clampi(selected_diff, 0, diffs.size() - 1)]
+	s["difficulty"] = d["name"]
+	s["njs"] = d["njs"]
+	s["notes"] = d["notes"]
+	s["note_count"] = d["note_count"]
+	s["duration"] = d["duration"]
+	s["score_key"] = "%s::%s" % [str(s["id"]), str(d["name"])]
 	var stream := library.load_audio_stream(str(s["audio_path"]))
 	if stream == null:
 		hud.popup("COULD NOT LOAD AUDIO", Color(1.0, 0.3, 0.3))
@@ -284,7 +310,7 @@ func _start_selected_song() -> void:
 	sfx.play("ui")
 	if not saber.active:
 		_set_blade(true)
-	hud.show_rhythm_hud("%s — %s" % [s["title"], s["artist"]])
+	hud.show_rhythm_hud("%s [%s] — %s" % [s["title"], str(d["name"]).to_upper(), s["artist"]])
 	rhythm.start(s, stream, settings.get_offset_ms(link.connected), settings.song_speed(), settings.zen_no_arrows)
 	if not link.connected and not autoplay:
 		Input.mouse_mode = Input.MOUSE_MODE_CONFINED_HIDDEN
@@ -312,7 +338,8 @@ func _on_rhythm_finished(res: Dictionary) -> void:
 	screen = Screen.RESULTS
 	sfx.set_rhythm_mode(false)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	var is_best := settings.record_score(str(res.get("id", "")), int(res["score"]), float(res["accuracy"]), str(res["rank"]))
+	var sk := str(rhythm.song.get("score_key", res.get("id", "")))
+	var is_best := settings.record_score(sk, int(res["score"]), float(res["accuracy"]), str(res["rank"]))
 	hud.show_results(res, is_best)
 
 

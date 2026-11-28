@@ -4,6 +4,7 @@ extends CanvasLayer
 ## Pause menu, Results screen, Latency Calibrator, and F3 Debug HUD.
 
 signal song_selected(index: int)
+signal difficulty_selected(diff_index: int)
 signal play_pressed
 signal tutorial_pressed
 signal skip_tutorial_pressed
@@ -43,6 +44,9 @@ var _debug_lbl: Label
 var _select_panel: PanelContainer
 var _song_list_vb: VBoxContainer
 var _song_buttons: Array[Button] = []
+var _diff_row: HBoxContainer
+var _diff_buttons: Array[Button] = []
+var _selected_diff := 0
 var _songs_info_lbl: Label
 var _selected_idx := 0
 var _btn_color: Button
@@ -228,6 +232,11 @@ func _build_song_select() -> void:
 	_song_list_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_song_list_vb.add_theme_constant_override("separation", 8)
 	scroll.add_child(_song_list_vb)
+
+	# Difficulty selector bar for the currently highlighted song
+	_diff_row = HBoxContainer.new()
+	_diff_row.add_theme_constant_override("separation", 8)
+	vb.add_child(_diff_row)
 
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
@@ -558,6 +567,41 @@ func show_song_select(songs: Array, selected: int, warnings: PackedStringArray, 
 		_songs_info_lbl.text = "%d songs loaded  |  Skipped: %s" % [songs.size(), "; ".join(warnings)]
 	else:
 		_songs_info_lbl.text = "%d songs ready  |  Drop any .mp3/.ogg/.wav onto this window to auto-chart & play." % songs.size()
+
+
+func update_difficulties(diffs: Array, selected_d: int, song_id: String, scores: Dictionary) -> void:
+	_selected_diff = clampi(selected_d, 0, maxi(diffs.size() - 1, 0))
+	for c in _diff_row.get_children():
+		c.queue_free()
+	_diff_buttons.clear()
+	var lbl := _label(15, C_DIM, false)
+	lbl.text = "DIFFICULTY:"
+	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_diff_row.add_child(lbl)
+	for i in diffs.size():
+		var d: Dictionary = diffs[i]
+		var dname := str(d["name"])
+		var best: Dictionary = scores.get("%s::%s" % [song_id, dname], {})
+		var star := " ★%s" % str(best.get("rank", "")) if not best.is_empty() else ""
+		var col := Color(0.35, 0.95, 0.55) if dname == "Easy" else (C_CYAN if dname == "Normal" else (C_GOLD if dname == "Hard" else C_MAG))
+		var b := _button("%s (%d)%s" % [dname.to_upper(), int(d["note_count"]), star], col, Vector2(130, 38), 13)
+		var idx := i
+		b.pressed.connect(func():
+			_selected_diff = idx
+			_refresh_diff_styles(diffs)
+			difficulty_selected.emit(idx)
+		)
+		_diff_row.add_child(b)
+		_diff_buttons.append(b)
+	_refresh_diff_styles(diffs)
+
+
+func _refresh_diff_styles(diffs: Array) -> void:
+	for i in _diff_buttons.size():
+		var sel := i == _selected_diff
+		var dname := str(diffs[i]["name"])
+		var col := Color(0.35, 0.95, 0.55) if dname == "Easy" else (C_CYAN if dname == "Normal" else (C_GOLD if dname == "Hard" else C_MAG))
+		_diff_buttons[i].add_theme_stylebox_override("normal", _style_box(col * Color(1, 1, 1, 0.32) if sel else C_CARD, col if sel else Color(0.25, 0.3, 0.42), 2 if sel else 1, 8))
 
 
 func _refresh_card_styles() -> void:

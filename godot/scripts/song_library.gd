@@ -119,50 +119,89 @@ func _parse_song_folder(folder: String, is_builtin: bool) -> Dictionary:
 	if typeof(maps) != TYPE_ARRAY or maps.is_empty():
 		return {}
 
-	# Pick the most approachable rhythm difficulty (prefer Easy=1 or Normal=3 so songs feel like
-	# classic playable Beat Saber rather than overwhelming Expert+ spam)
-	var chosen_map: Dictionary = maps[0]
-	var best_score := 999
+	# Load ALL available difficulties in this beatmap set, sorted Easy -> ExpertPlus
+	var diffs: Array[Dictionary] = []
 	for m in maps:
 		if typeof(m) != TYPE_DICTIONARY:
 			continue
-		var rank := int(m.get("_difficultyRank", 3))
-		# Preference order: Normal (3) -> Easy (1) -> Hard (5) -> Expert (7)
-		var sc := 0 if rank == 3 else (1 if rank == 1 else (3 if rank == 5 else rank))
-		if sc < best_score:
-			best_score = sc
-			chosen_map = m
+		var chart_name := str(m.get("_beatmapFilename", ""))
+		var chart_path := _find_file_ci(folder, chart_name)
+		if chart_path == "":
+			continue
+		var d_name := str(m.get("_difficulty", "Normal"))
+		var d_rank := int(m.get("_difficultyRank", 3))
+		var njs := float(m.get("_noteJumpMovementSpeed", 10.5))
+		if njs <= 0.1:
+			njs = 9.0 + float(d_rank) * 0.6
+		njs = clampf(njs, 8.5, 16.0)
+		var notes := _parse_chart(chart_path, bpm, time_offset, is_standard_fallback)
+		if notes.is_empty():
+			continue
+		var last_t: float = notes[notes.size() - 1]["time"]
+		diffs.append({
+			"name": d_name,
+			"rank": d_rank,
+			"njs": njs,
+			"notes": notes,
+			"note_count": notes.size(),
+			"duration": last_t + 3.0,
+		})
 
-	var chart_name := str(chosen_map.get("_beatmapFilename", ""))
-	var chart_path := _find_file_ci(folder, chart_name)
-	if chart_path == "":
-		scan_warnings.append("%s: missing chart '%s'" % [title, chart_name])
+	if diffs.is_empty():
+		scan_warnings.append("%s: 0 playable charts" % title)
 		return {}
 
-	var njs := float(chosen_map.get("_noteJumpMovementSpeed", 10.5))
-	if njs <= 0.1:
-		njs = 10.5
-	njs = clampf(njs, 9.0, 12.5)
+	diffs.sort_custom(func(a, b): return int(a["rank"]) < int(b["rank"]))
 
-	var notes := _parse_chart(chart_path, bpm, time_offset, is_standard_fallback)
-	if notes.is_empty():
-		scan_warnings.append("%s: 0 playable notes in %s" % [title, chart_name])
-		return {}
+	# If a song only ships 1 chart (e.g., built-in starter or auto-charted MP3),
+	# synthesize Easy (relaxed spacing & NJS) and Hard (faster NJS) so every song has 3 difficulties!
+	if diffs.size() == 1:
+		var base := diffs[0]
+		var base_notes: Array = base["notes"]
+		var easy_notes: Array[Dictionary] = []
+		for n in base_notes:
+			if easy_notes.is_empty() or float(n["time"]) - float(easy_notes[easy_notes.size() - 1]["time"]) >= 0.56:
+				easy_notes.append(n)
+		if easy_notes.size() >= 8 and easy_notes.size() < base_notes.size():
+			diffs.insert(0, {
+				"name": "Easy",
+				"rank": 1,
+				"njs": 9.0,
+				"notes": easy_notes,
+				"note_count": easy_notes.size(),
+				"duration": base["duration"],
+			})
+		diffs.append({
+			"name": "Hard",
+			"rank": 5,
+			"njs": clampf(float(base["njs"]) + 2.5, 12.0, 15.5),
+			"notes": base_notes,
+			"note_count": base_notes.size(),
+			"duration": base["duration"],
+		})
 
-	var last_t: float = notes[notes.size() - 1]["time"]
+	var def_idx := 0
+	for i in diffs.size():
+		if int(diffs[i]["rank"]) == 3 or str(diffs[i]["name"]) == "Normal":
+			def_idx = i
+			break
+
+	var def_d: Dictionary = diffs[def_idx]
 	return {
 		"id": folder,
 		"title": title,
 		"artist": artist,
 		"bpm": bpm,
-		"njs": njs,
+		"njs": def_d["njs"],
 		"audio_path": audio_path,
 		"is_builtin": is_builtin,
 		"is_standard_fallback": is_standard_fallback,
-		"difficulty": str(chosen_map.get("_difficulty", "Normal")),
-		"notes": notes,
-		"note_count": notes.size(),
-		"duration": last_t + 3.0,
+		"difficulty": def_d["name"],
+		"difficulties": diffs,
+		"default_diff_idx": def_idx,
+		"notes": def_d["notes"],
+		"note_count": def_d["note_count"],
+		"duration": def_d["duration"],
 	}
 
 

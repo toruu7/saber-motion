@@ -17,7 +17,7 @@ const TYPE_FEEDBACK := 2
 const STATE_SIZE := 36
 const STATE_SIZE_V2 := 48
 const TIMEOUT_S := 1.0
-const SMOOTH_TAU := 0.010
+const SMOOTH_TAU := 0.014
 
 enum Haptic { HEARTBEAT = 0, IGNITE = 1, BLOCK = 2, DEFLECT = 3, PLAYER_HIT = 4, SLASH = 5, ARC_TICK = 6 }
 

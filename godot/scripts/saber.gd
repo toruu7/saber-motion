@@ -188,12 +188,12 @@ func update_pose(q: Quaternion, hand: Vector3, dt: float, gyro_speed: float) -> 
 	_visual_rig.position = _recoil_pos
 	_visual_rig.rotation = _recoil_rot
 
-	# Shader-driven blade tip whip/flex lagging slightly behind tip velocity in blade-local XY
+	# Shader-driven blade tip whip/flex driven smoothly by damped angular velocity (zero dt-spike jitter)
 	var local_vel := basis.inverse() * (tip_velocity - base_velocity)
-	var target_bend := Vector2(-local_vel.x, local_vel.y) * 0.0065 * extension
-	if target_bend.length() > 0.065:
-		target_bend = target_bend.normalized() * 0.065
-	_bend_xy = _bend_xy.lerp(target_bend, 1.0 - exp(-d * 28.0))
+	var target_bend := Vector2(-local_vel.x, local_vel.y) * 0.0038 * extension
+	if target_bend.length() > 0.04:
+		target_bend = target_bend.normalized() * 0.04
+	_bend_xy = _bend_xy.lerp(target_bend, 1.0 - exp(-d * 18.0))
 	_core_mat.set_shader_parameter("bend_xy", _bend_xy)
 	_mid_mat.set_shader_parameter("bend_xy", _bend_xy)
 	_glow_mat.set_shader_parameter("bend_xy", _bend_xy)

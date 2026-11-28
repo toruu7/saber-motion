@@ -12,11 +12,11 @@ func rescan() -> void:
 
 	# External songs/ folder first so user's custom songs appear at the top!
 	var ext_dirs := PackedStringArray()
-	var proj_parent := ProjectSettings.globalize_path("res://").path_join("..").simplify_path().path_join("songs")
-	ext_dirs.append(proj_parent)
-	var exe_songs := OS.get_executable_path().get_base_dir().path_join("songs")
-	if exe_songs != proj_parent:
-		ext_dirs.append(exe_songs)
+	if OS.has_feature("editor"):
+		var proj_parent := ProjectSettings.globalize_path("res://").path_join("..").simplify_path().path_join("songs")
+		ext_dirs.append(proj_parent)
+	else:
+		ext_dirs.append(OS.get_executable_path().get_base_dir().path_join("songs"))
 	ext_dirs.append(ProjectSettings.globalize_path("user://songs"))
 
 	var seen_paths := {}
@@ -27,7 +27,8 @@ func rescan() -> void:
 		if DirAccess.dir_exists_absolute(d):
 			_scan_root(d, false)
 
-	_scan_root("res://songs", true)
+	if OS.has_feature("editor"):
+		_scan_root("res://songs", true)
 
 
 func _scan_root(root_path: String, is_builtin: bool) -> void:

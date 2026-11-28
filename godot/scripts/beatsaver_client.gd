@@ -99,7 +99,8 @@ func _on_download_done(result: int, code: int, _headers: PackedStringArray, body
 		download_completed.emit("", "Invalid zip archive")
 		return
 
-	var songs_root := ProjectSettings.globalize_path("res://").path_join("..").simplify_path().path_join("songs")
+	var songs_root := (ProjectSettings.globalize_path("res://").path_join("..").simplify_path().path_join("songs")
+		if OS.has_feature("editor") else OS.get_executable_path().get_base_dir().path_join("songs"))
 	var target_dir := songs_root.path_join(_dl_slug)
 	DirAccess.make_dir_recursive_absolute(target_dir)
 

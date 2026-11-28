@@ -1,6 +1,7 @@
-# Portable Godot binary & download archive (too large for GitHub)
+# Portable Godot binary, download archive & release exports (distributed via GitHub Releases)
 tools/godot/
 tools/godot.zip
+dist/
 
 # Godot import cache
 godot/.godot/

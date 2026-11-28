@@ -1,29 +1,32 @@
 extends Node3D
-## Saber Motion AppShell: owns persistent services (MotionLink, Saber, Sfx, Camera3D,
-## SettingsStore, SongLibrary) and routes cleanly between Song Select, Rhythm Mode,
-## Skippable Drone Tutorial, and Interactive Latency Calibration.
+## Saber Motion AppShell: owns persistent services (MotionLink, SwingArmModel, Dual Sabers,
+## Sfx, Camera3D, SettingsStore, SongLibrary, BeatSaverClient, Drag-and-Drop MP3 Importer)
+## and routes cleanly between Song Select, BeatSaver, Rhythm Mode, Tutorial, and Calibration.
 
 const MotionLinkScript := preload("res://scripts/motion_link.gd")
 const SaberScript := preload("res://scripts/saber.gd")
 const SfxScript := preload("res://scripts/sfx.gd")
 const SettingsScript := preload("res://scripts/settings_store.gd")
 const LibraryScript := preload("res://scripts/song_library.gd")
+const BeatSaverScript := preload("res://scripts/beatsaver_client.gd")
 const RhythmModeScript := preload("res://scripts/rhythm_mode.gd")
 const TutorialModeScript := preload("res://scripts/tutorial_mode.gd")
 const HudScript := preload("res://scripts/rhythm_hud.gd")
 
 const CAM_POS := Vector3(0.0, 1.6, 0.0)
-const HAND_OFFSET := Vector3(0.0, -0.28, -0.45)
+const BASE_FOV := 72.0
 
-enum Screen { SONG_SELECT, RHYTHM, TUTORIAL, CALIBRATE, RESULTS }
+enum Screen { SONG_SELECT, BEATSAVER, RHYTHM, TUTORIAL, CALIBRATE, RESULTS }
 
 var link: MotionLinkScript
 var saber: SaberScript
+var saber2: SaberScript
 var sfx: SfxScript
 var camera: Camera3D
 var hud: HudScript
 var settings: SettingsScript
 var library: LibraryScript
+var beatsaver: BeatSaverScript
 
 var rhythm: RhythmModeScript
 var tutorial: TutorialModeScript
@@ -31,6 +34,7 @@ var screen: int = Screen.SONG_SELECT
 var selected_song := 0
 var autoplay := false
 
+var _fov_boost := 0.0
 var _force_hold_t := 0.0
 var _calib_t := 0.0
 var _calib_last_beat := -1
@@ -38,6 +42,7 @@ var _calib_pulse := 0.0
 var _calib_samples: Array[float] = []
 var _calib_swing_armed := true
 var _calib_return_to_pause := false
+var _drop_thread: Thread
 
 
 func _ready() -> void:
@@ -45,7 +50,7 @@ func _ready() -> void:
 	autoplay = args.has("--autoplay")
 
 	camera = Camera3D.new()
-	camera.fov = 72.0
+	camera.fov = BASE_FOV
 	camera.near = 0.02
 	camera.far = 200.0
 	camera.position = CAM_POS
@@ -63,15 +68,31 @@ func _ready() -> void:
 	sfx = SfxScript.new()
 	sfx.name = "Sfx"
 	add_child(sfx)
+	beatsaver = BeatSaverScript.new()
+	add_child(beatsaver)
+
 	saber = SaberScript.new()
 	saber.name = "Saber"
 	add_child(saber)
+	saber.set_blade_color(settings.blade_color())
+
+	saber2 = SaberScript.new()
+	saber2.name = "Saber2"
+	add_child(saber2)
+	saber2.set_blade_color(Color(1.0, 0.22, 0.58))
+	saber2.visible = false
+
 	hud = HudScript.new()
 	add_child(hud)
 
 	link.phone_connected.connect(_on_phone_connected)
 	link.phone_disconnected.connect(_on_phone_disconnected)
+	link.phone2_connected.connect(_on_phone2_connected)
+	link.phone2_disconnected.connect(_on_phone2_disconnected)
 	link.blade_toggled.connect(_set_blade)
+
+	beatsaver.search_completed.connect(_on_bs_search_done)
+	beatsaver.download_completed.connect(_on_bs_download_done)
 
 	hud.song_selected.connect(func(i): selected_song = i)
 	hud.play_pressed.connect(_start_selected_song)
@@ -79,6 +100,13 @@ func _ready() -> void:
 	hud.skip_tutorial_pressed.connect(_enter_song_select)
 	hud.calibrate_pressed.connect(func(): _enter_calibrate(screen == Screen.RHYTHM))
 	hud.rescan_pressed.connect(_on_rescan)
+	hud.blade_color_pressed.connect(_on_cycle_color)
+	hud.speed_pressed.connect(_on_cycle_speed)
+	hud.zen_pressed.connect(_on_toggle_zen)
+	hud.beatsaver_open_pressed.connect(_enter_beatsaver)
+	hud.beatsaver_search_submitted.connect(_on_bs_search)
+	hud.beatsaver_download_pressed.connect(_on_bs_download)
+	hud.beatsaver_close_pressed.connect(_enter_song_select)
 	hud.resume_pressed.connect(_resume_rhythm)
 	hud.retry_pressed.connect(_start_selected_song)
 	hud.back_to_songs_pressed.connect(_enter_song_select)
@@ -87,8 +115,11 @@ func _ready() -> void:
 	hud.calib_done_pressed.connect(_exit_calibrate)
 	hud.volume_changed.connect(_on_volume_changed)
 
+	get_window().files_dropped.connect(_on_files_dropped)
+
 	_set_blade(true)
 	_ensure_rhythm_arena()
+	_refresh_modifiers_ui()
 
 	if autoplay or args.has("--start"):
 		_start_selected_song()
@@ -96,6 +127,16 @@ func _ready() -> void:
 		_enter_tutorial()
 	else:
 		_enter_song_select()
+
+
+## Google Daydream-style 3-DOF SwingArmModel: splits controller rotation across
+## shoulder (22%) -> elbow (40%) -> wrist (38%) so the hilt sweeps naturally across space.
+func _swing_arm_hand(q: Quaternion, side: float) -> Vector3:
+	var shoulder := CAM_POS + Vector3(side * 0.14, -0.24, -0.14)
+	var q_sh := Quaternion.IDENTITY.slerp(q, 0.24)
+	var elbow := shoulder + q_sh * Vector3(0.0, -0.10, -0.20)
+	var q_el := Quaternion.IDENTITY.slerp(q, 0.62)
+	return elbow + q_el * Vector3(0.0, 0.04, -0.22)
 
 
 # ---------------------------------------------------------------- mode routing
@@ -109,6 +150,30 @@ func _ensure_rhythm_arena() -> void:
 		add_child(rhythm)
 		rhythm.finished.connect(_on_rhythm_finished)
 		rhythm.cut_feedback.connect(func(t, c): hud.popup(t, c))
+		rhythm.fov_kick.connect(func(a): _fov_boost = maxf(_fov_boost, a))
+
+
+func _refresh_modifiers_ui() -> void:
+	hud.update_modifiers(settings.blade_color_name(), settings.blade_color(), settings.song_speed(), settings.zen_no_arrows)
+	saber.set_blade_color(settings.blade_color())
+
+
+func _on_cycle_color() -> void:
+	settings.cycle_blade_color()
+	_refresh_modifiers_ui()
+	sfx.play("ui")
+
+
+func _on_cycle_speed() -> void:
+	settings.cycle_speed()
+	_refresh_modifiers_ui()
+	sfx.play("ui")
+
+
+func _on_toggle_zen() -> void:
+	settings.toggle_zen()
+	_refresh_modifiers_ui()
+	sfx.play("ui")
 
 
 func _enter_song_select() -> void:
@@ -118,14 +183,89 @@ func _enter_song_select() -> void:
 	sfx.set_rhythm_mode(false)
 	screen = Screen.SONG_SELECT
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	hud.show_song_select(library.songs, selected_song, library.scan_warnings)
+	_refresh_modifiers_ui()
+	hud.show_song_select(library.songs, selected_song, library.scan_warnings, settings.high_scores)
 
 
 func _on_rescan() -> void:
 	library.rescan()
 	selected_song = clampi(selected_song, 0, maxi(library.songs.size() - 1, 0))
 	sfx.play("ui")
-	hud.show_song_select(library.songs, selected_song, library.scan_warnings)
+	hud.show_song_select(library.songs, selected_song, library.scan_warnings, settings.high_scores)
+
+
+func _enter_beatsaver() -> void:
+	screen = Screen.BEATSAVER
+	hud.show_beatsaver()
+
+
+func _on_bs_search(query: String) -> void:
+	hud.set_beatsaver_status("Searching BeatSaver for '%s'..." % query)
+	beatsaver.search(query)
+
+
+func _on_bs_search_done(results: Array, err: String) -> void:
+	if err != "":
+		hud.set_beatsaver_status(err)
+		return
+	hud.set_beatsaver_status("Found %d maps. Click DOWNLOAD to add to your library." % results.size())
+	hud.set_beatsaver_results(results)
+
+
+func _on_bs_download(entry: Dictionary) -> void:
+	hud.set_beatsaver_status("Downloading '%s'..." % str(entry.get("title", "")))
+	beatsaver.download_map(entry)
+
+
+func _on_bs_download_done(folder: String, err: String) -> void:
+	if err != "":
+		hud.set_beatsaver_status("Download error: " + err)
+		return
+	sfx.play("ui")
+	library.rescan()
+	selected_song = 0
+	hud.popup("DOWNLOADED TO SONGS!", Color(0.35, 0.95, 0.55))
+	_enter_song_select()
+
+
+func _on_files_dropped(files: PackedStringArray) -> void:
+	if files.is_empty():
+		return
+	var path := files[0]
+	var ext := path.get_extension().to_lower()
+	if ext not in ["mp3", "ogg", "wav"]:
+		hud.popup("DROP AN MP3, OGG, OR WAV FILE", Color(1.0, 0.5, 0.2))
+		return
+	var title := path.get_file().get_basename()
+	var root := ProjectSettings.globalize_path("res://").path_join("..").simplify_path()
+	var script_p := root.path_join("tools/chart_from_audio.py")
+	var out_dir := root.path_join("songs").path_join(title)
+	hud.popup("AUTO-CHARTING %s..." % title, Color(0.35, 0.92, 1.0))
+	if _drop_thread != null and _drop_thread.is_started():
+		_drop_thread.wait_to_finish()
+	_drop_thread = Thread.new()
+	_drop_thread.start(func():
+		var out := []
+		var code := OS.execute("python", [script_p, path, out_dir, "--title", title, "--artist", "Imported"], out, true)
+		call_deferred("_on_drop_chart_done", title, code == 0)
+	)
+
+
+func _on_drop_chart_done(title: String, ok: bool) -> void:
+	if _drop_thread != null and _drop_thread.is_started():
+		_drop_thread.wait_to_finish()
+	if not ok:
+		hud.popup("COULD NOT AUTO-CHART FILE", Color(1.0, 0.3, 0.3))
+		return
+	library.rescan()
+	for i in library.songs.size():
+		if str(library.songs[i]["title"]) == title:
+			selected_song = i
+			break
+	sfx.play("ui")
+	hud.popup("ADDED %s!" % title, Color(0.35, 0.95, 0.55))
+	if screen == Screen.SONG_SELECT:
+		hud.show_song_select(library.songs, selected_song, library.scan_warnings, settings.high_scores)
 
 
 func _start_selected_song() -> void:
@@ -144,7 +284,7 @@ func _start_selected_song() -> void:
 	if not saber.active:
 		_set_blade(true)
 	hud.show_rhythm_hud("%s — %s" % [s["title"], s["artist"]])
-	rhythm.start(s, stream, settings.get_offset_ms(link.connected))
+	rhythm.start(s, stream, settings.get_offset_ms(link.connected), settings.song_speed(), settings.zen_no_arrows)
 	if not link.connected and not autoplay:
 		Input.mouse_mode = Input.MOUSE_MODE_CONFINED_HIDDEN
 
@@ -171,7 +311,8 @@ func _on_rhythm_finished(res: Dictionary) -> void:
 	screen = Screen.RESULTS
 	sfx.set_rhythm_mode(false)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	hud.show_results(res)
+	var is_best := settings.record_score(str(res.get("id", "")), int(res["score"]), float(res["accuracy"]), str(res["rank"]))
+	hud.show_results(res, is_best)
 
 
 func _enter_tutorial() -> void:
@@ -224,7 +365,7 @@ func _exit_calibrate() -> void:
 
 
 func _record_calib_tap() -> void:
-	var period := 0.5 # 120 BPM
+	var period := 0.5
 	var phase := fmod(_calib_t, period)
 	var err_s := phase if phase < period * 0.5 else (phase - period)
 	_calib_samples.append(clampf(-err_s * 1000.0, -250.0, 250.0))
@@ -254,22 +395,35 @@ func _on_volume_changed(mv: float, sv: float) -> void:
 # ---------------------------------------------------------------- frame loop
 
 func _process(delta: float) -> void:
-	var hand_base := CAM_POS + HAND_OFFSET
 	var q: Quaternion
 	var gyro_spd := 0.0
 	if autoplay and screen == Screen.RHYTHM and rhythm != null:
-		q = rhythm.autoplay_orientation(delta, hand_base)
+		q = rhythm.autoplay_orientation(delta, CAM_POS + Vector3(0.0, -0.28, -0.45))
 	elif link.connected:
 		q = link.get_orientation()
 		gyro_spd = link.gyro.length()
 	else:
 		q = _mouse_orientation()
 
-	var hand := hand_base + (q * Vector3.FORWARD) * 0.16
+	var side := 1.0 if link.connected_2 else 0.0
+	var hand := _swing_arm_hand(q, side)
 	saber.update_pose(q, hand, delta, gyro_spd)
+
+	if link.connected_2:
+		saber2.visible = true
+		if saber2.active != link.blade_on_2:
+			saber2.set_ignited(link.blade_on_2)
+		var q2 := link.get_orientation_2()
+		saber2.update_pose(q2, _swing_arm_hand(q2, -1.0), delta, link.gyro_2.length())
+	else:
+		saber2.visible = false
+
 	sfx.update_hum(saber.swing_speed, saber.extension)
 
-	# Hold phone FORCE button for 0.6s to pause during Rhythm Mode
+	# Smooth FOV punch decay
+	_fov_boost = maxf(0.0, _fov_boost - delta * 9.0)
+	camera.fov = BASE_FOV + _fov_boost
+
 	if screen == Screen.RHYTHM and link.connected and link.ability_held:
 		_force_hold_t += delta
 		if _force_hold_t >= 0.6:
@@ -279,11 +433,11 @@ func _process(delta: float) -> void:
 		_force_hold_t = 0.0
 
 	match screen:
-		Screen.SONG_SELECT, Screen.RESULTS:
+		Screen.SONG_SELECT, Screen.RESULTS, Screen.BEATSAVER:
 			if rhythm != null:
-				rhythm.tunnel.update_visuals(delta, 0.25 + 0.2 * sin(Time.get_ticks_msec() * 0.004), [], 0.0)
+				rhythm.tunnel.update_visuals(delta, 0.25 + 0.2 * sin(Time.get_ticks_msec() * 0.004), [], 0.0, 1)
 		Screen.RHYTHM:
-			rhythm.step(delta, saber, link, sfx, link.connected)
+			rhythm.step(delta, saber, link, sfx, link.connected, saber2 if link.connected_2 else null)
 			hud.update_rhythm_hud(rhythm.score, rhythm.combo, rhythm.multiplier(), rhythm.accuracy(), rhythm.rank_letter(), rhythm.progress(), rhythm.conductor.resume_countdown_left())
 			hud.set_debug(_debug_text())
 		Screen.TUTORIAL:
@@ -324,9 +478,17 @@ func _mouse_orientation() -> Quaternion:
 
 func _status_text() -> String:
 	var ips := ", ".join(link.local_ips) if link.local_ips.size() > 0 else "?"
-	var s := "PHONE %s (%d Hz)" % [link.phone_ip, int(link.packet_rate)] if link.connected else ("AUTOPLAY" if autoplay else "MOUSE MODE (connect phone on same Wi-Fi)")
-	return "%s    |    PC %s : %d    |    Offset %+d ms    |    F3 Debug  F11 Fullscreen" % [
-		s, ips, MotionLinkScript.GAME_PORT, int(round(settings.get_offset_ms(link.connected)))]
+	var p := ""
+	if link.connected and link.connected_2:
+		p = "DUAL PHONES %s + %s (%d Hz)" % [link.phone_ip, link.phone2_ip, int(link.packet_rate)]
+	elif link.connected:
+		p = "PHONE %s (%d Hz)" % [link.phone_ip, int(link.packet_rate)]
+	elif autoplay:
+		p = "AUTOPLAY"
+	else:
+		p = "MOUSE MODE (connect 1 or 2 phones on Wi-Fi)"
+	return "%s   |   PC %s : %d   |   Offset %+d ms   |   F3 Debug  F11 Fullscreen" % [
+		p, ips, MotionLinkScript.GAME_PORT, int(round(settings.get_offset_ms(link.connected)))]
 
 
 func _debug_text() -> String:
@@ -347,7 +509,7 @@ func _set_blade(on: bool) -> void:
 
 
 func _on_phone_connected(ip: String) -> void:
-	hud.popup("PHONE CONNECTED %s" % ip, Color(0.35, 0.92, 1.0))
+	hud.popup("PHONE 1 CONNECTED %s" % ip, Color(0.35, 0.92, 1.0))
 	sfx.play("ui")
 	link.send_haptic(MotionLinkScript.Haptic.IGNITE, 200, 80)
 	if screen == Screen.RHYTHM:
@@ -356,12 +518,25 @@ func _on_phone_connected(ip: String) -> void:
 
 
 func _on_phone_disconnected() -> void:
-	hud.popup("PHONE LOST - MOUSE MODE", Color(1.0, 0.55, 0.2))
+	hud.popup("PHONE 1 LOST - MOUSE MODE", Color(1.0, 0.55, 0.2))
+
+
+func _on_phone2_connected(ip: String) -> void:
+	hud.popup("DUAL SABER ACTIVE! PHONE 2: %s" % ip, Color(1.0, 0.35, 0.8))
+	saber2.set_ignited(true)
+	sfx.play("ignite")
+	link.send_haptic_2(MotionLinkScript.Haptic.IGNITE, 220, 80)
+
+
+func _on_phone2_disconnected() -> void:
+	hud.popup("PHONE 2 DISCONNECTED", Color(1.0, 0.55, 0.2))
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	var k := event as InputEventKey
 	if k and k.pressed and not k.echo:
+		if screen == Screen.BEATSAVER and k.keycode != KEY_ESCAPE:
+			return # let user type in the search box
 		match k.keycode:
 			KEY_F3:
 				hud.toggle_debug()
@@ -388,7 +563,7 @@ func _unhandled_input(event: InputEvent) -> void:
 						_resume_rhythm()
 					else:
 						_pause_rhythm()
-				elif screen == Screen.TUTORIAL or screen == Screen.RESULTS:
+				elif screen == Screen.TUTORIAL or screen == Screen.RESULTS or screen == Screen.BEATSAVER:
 					_enter_song_select()
 				elif screen == Screen.CALIBRATE:
 					_exit_calibrate()
@@ -397,6 +572,8 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _exit_tree() -> void:
+	if _drop_thread != null and _drop_thread.is_started():
+		_drop_thread.wait_to_finish()
 	Engine.time_scale = 1.0
 	if rhythm != null:
 		print("RHYTHM_STATS good=", rhythm.good_cuts, " bad=", rhythm.bad_cuts, " miss=", rhythm.misses,

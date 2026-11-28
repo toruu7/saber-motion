@@ -1,10 +1,11 @@
 extends Node3D
-## Single-hand 3-DOF Beat Saber-style rhythm gameplay mode.
-## Driven strictly by SongConductor's audio clock; never mutates Engine.time_scale.
-## Uses dual 3D-swept + 2D-hit-plane collision so fast swings and flat-monitor depth timing feel generous and responsive.
+## Single-hand (or Dual-Phone) 3-DOF Beat Saber-style rhythm mode.
+## Features: audio-clock sync, dual 2D-hit-plane + 3D-swept collision, sustained melody arcs,
+## slash-line flash juice, interactive Music reactivity, Zen/Speed modifiers, and autoplay.
 
 signal finished(results: Dictionary)
 signal cut_feedback(text: String, color: Color)
+signal fov_kick(amount: float)
 
 const TunnelScript := preload("res://scripts/neon_tunnel.gd")
 const BlockScript := preload("res://scripts/note_block.gd")
@@ -39,13 +40,17 @@ var misses := 0
 var earned_pts := 0.0
 var max_pts := 0.0
 var last_cut_debug := {}
+var zen_no_arrows := false
 
 var _notes: Array = []
 var _spawn_idx := 0
 var _njs := 12.0
 var _plane_hist: Array[Vector2] = []
+var _plane_hist_2: Array[Vector2] = []
 var _have_prev_plane := false
 var _prev_plane_xy := Vector2.ZERO
+var _have_prev_plane_2 := false
+var _prev_plane_xy_2 := Vector2.ZERO
 var _spark_mat: ShaderMaterial
 var _spark_mesh: BoxMesh
 var _spark_ramp: Gradient
@@ -54,6 +59,7 @@ var _music_muffle_t := 0.0
 var _music_boost_t := 0.0
 var _base_music_db := -1.0
 var _hit_surge := 0.0
+var _arc_tick_t := 0.0
 
 
 func _ready() -> void:
@@ -65,11 +71,12 @@ func _ready() -> void:
 	_make_spark_assets()
 
 
-func start(song_dict: Dictionary, stream: AudioStream, offset_ms: float) -> void:
+func start(song_dict: Dictionary, stream: AudioStream, offset_ms: float, song_speed := 1.0, zen := false) -> void:
 	_clear_blocks()
 	song = song_dict
 	_notes = song_dict["notes"]
 	_njs = float(song_dict.get("njs", 12.0))
+	zen_no_arrows = zen
 	_spawn_idx = 0
 	score = 0
 	combo = 0
@@ -81,20 +88,24 @@ func start(song_dict: Dictionary, stream: AudioStream, offset_ms: float) -> void
 	max_pts = 0.0
 	last_cut_debug = {}
 	_plane_hist.clear()
+	_plane_hist_2.clear()
 	_have_prev_plane = false
+	_have_prev_plane_2 = false
 	_music_muffle_t = 0.0
 	_music_boost_t = 0.0
 	_hit_surge = 0.0
+	_arc_tick_t = 0.0
 	var m_idx := AudioServer.get_bus_index("Music")
 	if m_idx >= 0:
 		_base_music_db = AudioServer.get_bus_volume_db(m_idx)
 		AudioServer.set_bus_effect_enabled(m_idx, 0, false)
-	conductor.start_song(stream, float(song_dict["bpm"]), float(song_dict["duration"]), offset_ms)
+	conductor.start_song(stream, float(song_dict["bpm"]), float(song_dict["duration"]), offset_ms, song_speed)
 
 
 func stop() -> void:
 	conductor.stop_song()
 	_restore_music_bus()
+	tunnel.update_arcs([])
 	_clear_blocks()
 
 
@@ -140,7 +151,6 @@ func progress() -> float:
 	return clampf(conductor.song_time / conductor.duration, 0.0, 1.0)
 
 
-## Projects the saber ray onto the hit plane Z = HIT_PLANE_Z so flat-screen aiming & slicing work smoothly.
 func _blade_hit_plane_xy(saber: Node3D) -> Vector2:
 	var b: Vector3 = saber.base_now
 	var tip: Vector3 = saber.tip_now
@@ -163,61 +173,57 @@ func _seg_dist_2d(a: Vector2, b: Vector2, p: Vector2) -> float:
 	return (a + ab * t).distance_to(p)
 
 
-func step(dt: float, saber: Node3D, link: Node, sfx: Node, using_phone: bool) -> void:
+func step(dt: float, saber: Node3D, link: Node, sfx: Node, using_phone: bool, saber2: Node3D = null) -> void:
 	conductor.step(dt)
 	var t := conductor.song_time
 
 	var cur_plane_xy := _blade_hit_plane_xy(saber)
-	tunnel.set_aim_point(cur_plane_xy if saber.is_blade_live() else null)
+	var cur_plane_xy_2 := Vector2.ZERO
+	var has_s2: bool = saber2 != null and saber2.visible and bool(saber2.is_blade_live())
+	if has_s2:
+		cur_plane_xy_2 = _blade_hit_plane_xy(saber2)
+		if not _have_prev_plane_2:
+			_prev_plane_xy_2 = cur_plane_xy_2
+			_have_prev_plane_2 = true
+		_plane_hist_2.push_front(cur_plane_xy_2)
+		if _plane_hist_2.size() > 6:
+			_plane_hist_2.pop_back()
+
+	tunnel.set_aim_point(cur_plane_xy if saber.is_blade_live() else null, cur_plane_xy_2 if has_s2 else null)
 	if not _have_prev_plane:
 		_prev_plane_xy = cur_plane_xy
 		_have_prev_plane = true
-
 	_plane_hist.push_front(cur_plane_xy)
 	if _plane_hist.size() > 6:
 		_plane_hist.pop_back()
 
+	var arcs: Array = []
 	if not conductor.paused and conductor.playing:
-		# Spawn upcoming blocks deterministically
 		while _spawn_idx < _notes.size() and float(_notes[_spawn_idx]["time"]) <= t + SPAWN_LEAD_S:
 			var nd: Dictionary = _notes[_spawn_idx]
 			_spawn_idx += 1
 			var blk := BlockScript.new()
 			add_child(blk)
 			var lp := lane_to_world(int(nd["x"]), int(nd["y"]))
-			blk.setup(float(nd["time"]), int(nd["cut"]), lp)
+			var cut_d := 8 if zen_no_arrows else int(nd["cut"])
+			blk.setup(float(nd["time"]), cut_d, lp)
 			var pos0 := Vector3(lp.x, lp.y, HIT_PLANE_Z - (blk.note_time - t) * _njs)
 			blk.position = pos0
 			blk.prev_pos = pos0
 			active_blocks.append(blk)
 
-		# Move blocks by audio clock + test swept 3D and 2D hit-plane cuts
 		for i in range(active_blocks.size() - 1, -1, -1):
 			var blk: BlockScript = active_blocks[i]
 			var dt_hit := blk.note_time - t
 			blk.prev_pos = blk.position
 			blk.position = Vector3(blk.lane_pos.x, blk.lane_pos.y, HIT_PLANE_Z - dt_hit * _njs)
 
-			if absf(dt_hit) <= HIT_WINDOW_S and saber.is_blade_live():
-				var did_hit := false
-				var hit_pt := Vector3(blk.lane_pos.x, blk.lane_pos.y, HIT_PLANE_Z)
-				# 1) Generous 2D swept hit-plane intersection (solves flat-monitor Z-depth misses)
-				if _seg_dist_2d(_prev_plane_xy, cur_plane_xy, Vector2(blk.lane_pos.x, blk.lane_pos.y)) <= HIT_PLANE_RADIUS:
-					did_hit = true
-				else:
-					# 2) True 3D swept blade vs moving block segment
-					var hit3d: Dictionary = saber.sweep_test(blk.prev_pos, blk.position, Vector3.FORWARD, BlockScript.SIZE * 0.65, BLOCK_RADIUS_3D)
-					if hit3d["hit"]:
-						did_hit = true
-						hit_pt = hit3d["point"]
-				if did_hit:
-					# Don't punish a stationary/resting saber while the block is still approaching;
-					# let the player wind up and swing cleanly on the beat!
-					var min_spd := MIN_SPEED_PHONE if using_phone else MIN_SPEED_MOUSE
-					var eff_spd := maxf(saber.swing_speed as float, _best_swipe_xy().length() * 14.0)
-					if eff_spd < min_spd and dt_hit > -0.06:
-						continue
-					_judge_cut(blk, hit_pt, dt_hit, saber, link, sfx, using_phone)
+			if absf(dt_hit) <= HIT_WINDOW_S:
+				var hit_res := _check_saber_hit(blk, dt_hit, saber, _prev_plane_xy, cur_plane_xy, _plane_hist, using_phone, false)
+				if not hit_res["hit"] and has_s2:
+					hit_res = _check_saber_hit(blk, dt_hit, saber2, _prev_plane_xy_2, cur_plane_xy_2, _plane_hist_2, true, true)
+				if hit_res["hit"]:
+					_judge_cut(blk, hit_res["point"], dt_hit, hit_res["saber"], hit_res["hist"], link, sfx, hit_res["phone"], hit_res["is_p2"])
 					active_blocks.remove_at(i)
 					blk.queue_free()
 					continue
@@ -227,9 +233,51 @@ func step(dt: float, saber: Node3D, link: Node, sfx: Node, using_phone: bool) ->
 				active_blocks.remove_at(i)
 				blk.queue_free()
 
+		# Build sustained melody arcs connecting consecutive flowing notes (0.38s .. 0.90s apart)
+		_arc_tick_t += dt
+		for i in range(active_blocks.size() - 1):
+			var b0: BlockScript = active_blocks[i]
+			var b1: BlockScript = active_blocks[i + 1]
+			var gap := b1.note_time - b0.note_time
+			if gap >= 0.38 and gap <= 0.90:
+				var col := Color(0.25, 0.92, 1.0, 0.35) if b0.cut_dir != 8 else Color(1.0, 0.32, 0.82, 0.4)
+				arcs.append({"p0": b0.position, "p1": b1.position, "color": col})
+				# Award gentle glide bonus when blade tracks through an active arc passing the hit plane
+				if b0.note_time <= t + 0.15 and b1.note_time >= t - 0.1 and _arc_tick_t >= 0.12:
+					var u := clampf((t - b0.note_time) / maxf(gap, 0.01), 0.0, 1.0)
+					var arc_xy := Vector2(b0.lane_pos.x, b0.lane_pos.y).lerp(Vector2(b1.lane_pos.x, b1.lane_pos.y), u)
+					if cur_plane_xy.distance_to(arc_xy) < 0.35:
+						_arc_tick_t = 0.0
+						score += 5 * multiplier()
+						_hit_surge = maxf(_hit_surge, 0.3)
+
 	_prev_plane_xy = cur_plane_xy
+	if has_s2:
+		_prev_plane_xy_2 = cur_plane_xy_2
 	_update_music_reactivity(dt)
-	tunnel.update_visuals(dt, clampf(conductor.beat_pulse + _hit_surge, 0.0, 1.4), active_blocks, t)
+	tunnel.update_arcs(arcs)
+	tunnel.update_visuals(dt, clampf(conductor.beat_pulse + _hit_surge, 0.0, 1.4), active_blocks, t, multiplier())
+
+
+func _check_saber_hit(blk: BlockScript, dt_hit: float, sb: Node3D, p_prev: Vector2, p_cur: Vector2, hist: Array[Vector2], is_phone: bool, is_p2: bool) -> Dictionary:
+	if not sb.is_blade_live():
+		return {"hit": false}
+	var did_hit := false
+	var hit_pt := Vector3(blk.lane_pos.x, blk.lane_pos.y, HIT_PLANE_Z)
+	if _seg_dist_2d(p_prev, p_cur, Vector2(blk.lane_pos.x, blk.lane_pos.y)) <= HIT_PLANE_RADIUS:
+		did_hit = true
+	else:
+		var hit3d: Dictionary = sb.sweep_test(blk.prev_pos, blk.position, Vector3.FORWARD, BlockScript.SIZE * 0.65, BLOCK_RADIUS_3D)
+		if hit3d["hit"]:
+			did_hit = true
+			hit_pt = hit3d["point"]
+	if not did_hit:
+		return {"hit": false}
+	var min_spd := MIN_SPEED_PHONE if is_phone else MIN_SPEED_MOUSE
+	var eff_spd := maxf(sb.swing_speed as float, _best_swipe_xy(hist).length() * 14.0)
+	if eff_spd < min_spd and dt_hit > -0.06:
+		return {"hit": false}
+	return {"hit": true, "point": hit_pt, "saber": sb, "hist": hist, "phone": is_phone, "is_p2": is_p2}
 
 
 func _update_music_reactivity(dt: float) -> void:
@@ -252,27 +300,24 @@ func _update_music_reactivity(dt: float) -> void:
 		AudioServer.set_bus_effect_enabled(m_idx, 0, false)
 
 
-func _best_swipe_xy() -> Vector2:
-	# Look across our recent 6-frame hit-plane trail and take the strongest net swipe vector
-	if _plane_hist.size() < 2:
+func _best_swipe_xy(hist: Array[Vector2]) -> Vector2:
+	if hist.size() < 2:
 		return Vector2.ZERO
-	var cur := _plane_hist[0]
+	var cur := hist[0]
 	var best := Vector2.ZERO
-	for idx in range(1, _plane_hist.size()):
-		var v := cur - _plane_hist[idx]
+	for idx in range(1, hist.size()):
+		var v := cur - hist[idx]
 		if v.length_squared() > best.length_squared():
 			best = v
 	return best
 
 
-func _judge_cut(blk: BlockScript, point: Vector3, dt_hit: float, saber: Node3D, link: Node, sfx: Node, using_phone: bool) -> void:
+func _judge_cut(blk: BlockScript, point: Vector3, dt_hit: float, saber: Node3D, hist: Array[Vector2], link: Node, sfx: Node, using_phone: bool, is_p2: bool) -> void:
 	max_pts += 100.0
-	var swipe_xy := _best_swipe_xy()
+	var swipe_xy := _best_swipe_xy(hist)
 	var min_spd := MIN_SPEED_PHONE if using_phone else MIN_SPEED_MOUSE
 	var speed: float = saber.swing_speed
-	# Also allow fast planar sweep speed to satisfy minimum swing speed
-	var planar_spd := swipe_xy.length() * 14.0
-	var eff_speed := maxf(speed, planar_spd)
+	var eff_speed := maxf(speed, swipe_xy.length() * 14.0)
 
 	var is_dot := blk.cut_dir == 8
 	var angle_err_deg := 0.0
@@ -298,15 +343,21 @@ func _judge_cut(blk: BlockScript, point: Vector3, dt_hit: float, saber: Node3D, 
 		max_combo = maxi(max_combo, combo)
 		good_cuts += 1
 		score += cut_pts * multiplier()
-		blk.spawn_sliced_halves(self, swipe_xy if swipe_xy.length() > 0.01 else blk.expected_cut_vec())
+		var cut_dir_v := swipe_xy if swipe_xy.length() > 0.01 else blk.expected_cut_vec()
+		blk.spawn_sliced_halves(self, cut_dir_v)
+		_spawn_slash_line(point, cut_dir_v, Color(1.0, 0.9, 0.45) if cut_pts >= 85 else Color(0.55, 0.96, 1.0))
 		var col := Color(1.0, 0.85, 0.35) if cut_pts >= 85 else Color(0.4, 0.92, 1.0)
 		_spawn_sparks(point, col, 28)
-		# Make the song itself surge cleanly on every slash + layer warm bass-whoosh
 		_music_muffle_t = 0.0
 		_music_boost_t = 0.18
 		_hit_surge = 0.75
+		if multiplier() >= 4:
+			fov_kick.emit(1.6 if multiplier() >= 8 else 0.9)
 		sfx.play("slice_good", null, -4.0, randf_range(0.95, 1.05))
-		link.send_haptic(MotionLinkScript.Haptic.SLASH, 220, 30)
+		if is_p2:
+			link.send_haptic_2(MotionLinkScript.Haptic.SLASH, 220, 30)
+		else:
+			link.send_haptic(MotionLinkScript.Haptic.SLASH, 220, 30)
 		cut_feedback.emit("%d" % cut_pts, col)
 		last_cut_debug = {"timing_ms": int(timing_ms), "speed": snappedf(eff_speed, 0.1), "ang_deg": int(angle_err_deg), "res": "GOOD %d" % cut_pts}
 	else:
@@ -317,7 +368,10 @@ func _judge_cut(blk: BlockScript, point: Vector3, dt_hit: float, saber: Node3D, 
 		_music_boost_t = 0.0
 		_music_muffle_t = 0.45
 		sfx.play("slice_bad", null, -5.0)
-		link.send_haptic(MotionLinkScript.Haptic.BLOCK, 170, 45)
+		if is_p2:
+			link.send_haptic_2(MotionLinkScript.Haptic.BLOCK, 170, 45)
+		else:
+			link.send_haptic(MotionLinkScript.Haptic.BLOCK, 170, 45)
 		cut_feedback.emit(reason, Color(1.0, 0.45, 0.25))
 		last_cut_debug = {"timing_ms": int(timing_ms), "speed": snappedf(eff_speed, 0.1), "ang_deg": int(angle_err_deg), "res": reason}
 
@@ -335,7 +389,9 @@ func _on_miss(_blk: BlockScript, link: Node, sfx: Node) -> void:
 
 
 func _on_song_finished() -> void:
+	_restore_music_bus()
 	finished.emit({
+		"id": str(song.get("id", "")),
 		"title": str(song.get("title", "")),
 		"artist": str(song.get("artist", "")),
 		"score": score,
@@ -348,7 +404,28 @@ func _on_song_finished() -> void:
 	})
 
 
-## Deterministic autoplay orientation for Rhythm Mode regression testing.
+func _spawn_slash_line(pos: Vector3, cut_xy: Vector2, col: Color) -> void:
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.55, 0.024, 0.01)
+	mi.mesh = bm
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	m.albedo_color = col
+	mi.material_override = m
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+	mi.global_position = Vector3(pos.x, pos.y, HIT_PLANE_Z + 0.03)
+	mi.rotation.z = atan2(cut_xy.y, cut_xy.x) if cut_xy.length_squared() > 0.001 else 0.0
+	var tw := mi.create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(mi, "scale", Vector3(1.5, 0.05, 1.0), 0.16)
+	tw.tween_property(m, "albedo_color:a", 0.0, 0.16)
+	tw.chain().tween_callback(mi.queue_free)
+
+
 func autoplay_orientation(dt: float, hand: Vector3) -> Quaternion:
 	var t := conductor.song_time
 	var target_blk: BlockScript = null

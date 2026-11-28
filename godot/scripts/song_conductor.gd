@@ -9,6 +9,7 @@ const LEAD_IN_S := 2.0
 var player: AudioStreamPlayer
 var bpm := 120.0
 var duration := 60.0
+var speed := 1.0
 var user_offset_s := 0.0
 var song_time := -LEAD_IN_S
 var beat_pulse := 0.0 ## 1.0 on each beat, decays smoothly to 0.0
@@ -28,12 +29,14 @@ func _ready() -> void:
 	add_child(player)
 
 
-func start_song(stream: AudioStream, song_bpm: float, song_duration: float, offset_ms: float) -> void:
+func start_song(stream: AudioStream, song_bpm: float, song_duration: float, offset_ms: float, song_speed := 1.0) -> void:
 	bpm = maxf(song_bpm, 30.0)
 	duration = song_duration
+	speed = clampf(song_speed, 0.5, 1.5)
 	user_offset_s = offset_ms / 1000.0
 	player.stop()
 	player.stream = stream
+	player.pitch_scale = speed
 	song_time = -LEAD_IN_S
 	beat_pulse = 0.0
 	_started_audio = false
@@ -88,7 +91,7 @@ func step(dt: float) -> void:
 
 	last_output_latency = AudioServer.get_output_latency()
 	if not _started_audio:
-		song_time += dt
+		song_time += dt * speed
 		if song_time >= 0.0:
 			_started_audio = true
 			player.play(0.0)
@@ -96,14 +99,13 @@ func step(dt: float) -> void:
 	else:
 		if player.playing:
 			last_raw_audio_pos = player.get_playback_position()
-			var t := last_raw_audio_pos + AudioServer.get_time_since_last_mix() - last_output_latency + user_offset_s
-			# Keep song_time monotonic while allowing small jitter correction
+			var t := last_raw_audio_pos + (AudioServer.get_time_since_last_mix() - last_output_latency) * speed + user_offset_s
 			if t > song_time:
 				song_time = t
 			else:
-				song_time += dt * 0.25
+				song_time += dt * speed * 0.25
 		else:
-			song_time += dt
+			song_time += dt * speed
 
 	var sec_per_beat := 60.0 / bpm
 	var b_idx := int(floor(song_time / sec_per_beat))

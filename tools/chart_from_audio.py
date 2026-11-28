@@ -54,8 +54,7 @@ def analyze_melody(sr, samples):
 
     prev_mag = [0.0] * n_bins
     prev_dom = -1
-    flux = [0.0] * n_frames
-    dom_bin = [0] * n_frames
+    raw_mags = []
     energy = [0.0] * n_frames
 
     for fi in range(n_frames):
@@ -63,9 +62,6 @@ def analyze_melody(sr, samples):
         seg = samples[base:base + win]
         mags = [0.0] * n_bins
         tot_e = 0.0
-        best_b = 0
-        best_m = -1.0
-        f_sum = 0.0
         for b in range(n_bins):
             ct = cos_t[b]
             st = sin_t[b]
@@ -78,23 +74,39 @@ def analyze_melody(sr, samples):
             m = math.hypot(re, im) / win
             mags[b] = m
             tot_e += m
-            if m > best_m:
-                best_m = m
+        raw_mags.append(mags)
+        energy[fi] = tot_e / n_bins
+
+    # Lightweight Harmonic-Percussive Separation (HPSS):
+    # A 5-frame temporal median per pitch bin keeps sustained harmonic tones (sax/brass/vocals)
+    # while rejecting 1-frame broadband drum transients!
+    flux = [0.0] * n_frames
+    dom_bin = [0] * n_frames
+    for fi in range(n_frames):
+        lo = max(0, fi - 2)
+        hi = min(n_frames, fi + 3)
+        harm = [0.0] * n_bins
+        best_b = 0
+        best_m = -1.0
+        f_sum = 0.0
+        for b in range(n_bins):
+            vals = sorted(raw_mags[k][b] for k in range(lo, hi))
+            hm = vals[len(vals) // 2]
+            harm[b] = hm
+            if hm > best_m:
+                best_m = hm
                 best_b = b
-            # Positive spectral flux in the melody band (ignores steady sustained hum)
-            diff = m - prev_mag[b]
+            diff = hm - prev_mag[b]
             if diff > 0.0:
                 f_sum += diff
 
-        # Boost score when the dominant melody pitch jumps to a new note (horn/sax/vocal note change!)
         pitch_jump = 0.0
         if prev_dom >= 0 and abs(best_b - prev_dom) >= 2 and best_m > 0.008:
-            pitch_jump = best_m * 0.9
+            pitch_jump = best_m * 0.95
 
         flux[fi] = f_sum + pitch_jump
         dom_bin[fi] = best_b
-        energy[fi] = tot_e / n_bins
-        prev_mag = mags
+        prev_mag = harm
         prev_dom = best_b
 
     return hop / sr, flux, dom_bin, energy

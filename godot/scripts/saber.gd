@@ -207,6 +207,16 @@ func current_length() -> float:
 	return BLADE_LENGTH * extension
 
 
+func set_blade_color(col: Color) -> void:
+	blade_color = col
+	if _mid_mat != null:
+		_mid_mat.set_shader_parameter("glow_color", blade_color.lerp(Color.WHITE, 0.35))
+	if _glow_mat != null:
+		_glow_mat.set_shader_parameter("glow_color", blade_color)
+	if _light != null:
+		_light.light_color = blade_color
+
+
 func set_ignited(on: bool) -> void:
 	active = on
 	_target_ext = 1.0 if on else 0.0

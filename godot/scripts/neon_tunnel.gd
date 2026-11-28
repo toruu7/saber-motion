@@ -15,6 +15,9 @@ var _plane_frame_mat: StandardMaterial3D
 var _reticles: Array[MeshInstance3D] = []
 var _reticle_mats: Array[StandardMaterial3D] = []
 var _aim_dot: MeshInstance3D
+var _aim_dot_2: MeshInstance3D
+var _arc_mesh := ImmediateMesh.new()
+var _arc_node: MeshInstance3D
 var _ribs: Array[Node3D] = []
 var _scroll_z := 0.0
 
@@ -25,6 +28,7 @@ func _ready() -> void:
 	_build_hit_plane()
 	_build_reticles()
 	_build_aim_dot()
+	_build_arc_renderer()
 
 
 func _build_env() -> void:
@@ -174,15 +178,22 @@ func _build_reticles() -> void:
 		_reticle_mats.append(m)
 
 
-func update_visuals(dt: float, beat_pulse: float, active_notes: Array, song_time: float) -> void:
-	# Pulse neon ribs on the beat
-	_rib_cyan_mat.emission_energy_multiplier = 1.4 + beat_pulse * 2.6
-	_rib_mag_mat.emission_energy_multiplier = 1.2 + beat_pulse * 2.2
+func update_visuals(dt: float, beat_pulse: float, active_notes: Array, song_time: float, mult := 1) -> void:
+	# Combo-escalating neon color shift (cyan/magenta -> electric gold/violet at x4..x8)
+	var boost := clampf(float(mult - 1) / 7.0, 0.0, 1.0)
+	var c1 := Color(0.15, 0.85, 1.0).lerp(Color(1.0, 0.78, 0.22), boost * 0.65)
+	var c2 := Color(0.95, 0.18, 0.72).lerp(Color(0.35, 0.95, 1.0), boost * 0.5)
+	_rib_cyan_mat.emission = c1
+	_rib_cyan_mat.albedo_color = c1
+	_rib_mag_mat.emission = c2
+	_rib_mag_mat.albedo_color = c2
+	_rib_cyan_mat.emission_energy_multiplier = 1.4 + beat_pulse * (2.4 + boost * 1.4)
+	_rib_mag_mat.emission_energy_multiplier = 1.2 + beat_pulse * (2.0 + boost * 1.2)
 	_rail_mat.emission_energy_multiplier = 1.8 + beat_pulse * 1.8
 	_plane_frame_mat.emission_energy_multiplier = 0.55 + beat_pulse * 0.55
 
-	# Smoothly scroll tunnel ribs toward the player for speed sensation
-	_scroll_z = fmod(_scroll_z + dt * 5.0, 3.0)
+	# Smoothly scroll tunnel ribs toward the player (faster at higher combo)
+	_scroll_z = fmod(_scroll_z + dt * (5.0 + boost * 3.5), 3.0)
 	for i in _ribs.size():
 		_ribs[i].position.z = -2.0 - i * 3.0 + _scroll_z
 
@@ -224,12 +235,69 @@ func _build_aim_dot() -> void:
 	_aim_dot.visible = false
 	add_child(_aim_dot)
 
+	var m2 := StandardMaterial3D.new()
+	m2.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m2.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m2.albedo_color = Color(1.0, 0.3, 0.7, 0.85)
+	_aim_dot_2 = MeshInstance3D.new()
+	_aim_dot_2.mesh = sm
+	_aim_dot_2.material_override = m2
+	_aim_dot_2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_aim_dot_2.visible = false
+	add_child(_aim_dot_2)
 
-func set_aim_point(pt_xy: Variant) -> void:
-	if _aim_dot == null:
+
+func _build_arc_renderer() -> void:
+	_arc_node = MeshInstance3D.new()
+	_arc_node.mesh = _arc_mesh
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.vertex_color_use_as_albedo = true
+	_arc_node.material_override = mat
+	_arc_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_arc_node)
+
+
+func update_arcs(arcs: Array) -> void:
+	_arc_mesh.clear_surfaces()
+	if arcs.is_empty():
 		return
-	if pt_xy is Vector2:
-		_aim_dot.visible = true
-		_aim_dot.position = Vector3(pt_xy.x, pt_xy.y, HIT_PLANE_Z + 0.02)
-	else:
-		_aim_dot.visible = false
+	_arc_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	for a in arcs:
+		var p0: Vector3 = a["p0"]
+		var p1: Vector3 = a["p1"]
+		var col: Color = a["color"]
+		var mid := (p0 + p1) * 0.5 + Vector3(0.0, 0.14, 0.0)
+		var segs := 8
+		var prev := p0
+		for s in range(1, segs + 1):
+			var u := float(s) / float(segs)
+			var cur := (1.0 - u) * (1.0 - u) * p0 + 2.0 * (1.0 - u) * u * mid + u * u * p1
+			var w := Vector3(0.045, 0.0, 0.0)
+			_arc_mesh.surface_set_color(col)
+			_arc_mesh.surface_add_vertex(prev - w)
+			_arc_mesh.surface_add_vertex(prev + w)
+			_arc_mesh.surface_add_vertex(cur + w)
+			_arc_mesh.surface_add_vertex(prev - w)
+			_arc_mesh.surface_add_vertex(cur + w)
+			_arc_mesh.surface_add_vertex(cur - w)
+			prev = cur
+	_arc_mesh.surface_end()
+
+
+func set_aim_point(pt_xy: Variant, pt2_xy: Variant = null) -> void:
+	if _aim_dot != null:
+		if pt_xy is Vector2:
+			_aim_dot.visible = true
+			_aim_dot.position = Vector3(pt_xy.x, pt_xy.y, HIT_PLANE_Z + 0.02)
+		else:
+			_aim_dot.visible = false
+	if _aim_dot_2 != null:
+		if pt2_xy is Vector2:
+			_aim_dot_2.visible = true
+			_aim_dot_2.position = Vector3(pt2_xy.x, pt2_xy.y, HIT_PLANE_Z + 0.02)
+		else:
+			_aim_dot_2.visible = false

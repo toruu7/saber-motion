@@ -1,0 +1,24 @@
+{
+  "_version": "2.0.0",
+  "_songName": "Hyperdrive",
+  "_songSubName": "One Saber",
+  "_songAuthorName": "Vector Nine",
+  "_levelAuthorName": "Saber Motion",
+  "_beatsPerMinute": 134.0,
+  "_songTimeOffset": 0,
+  "_songFilename": "song.wav",
+  "_difficultyBeatmapSets": [
+    {
+      "_beatmapCharacteristicName": "OneSaber",
+      "_difficultyBeatmaps": [
+        {
+          "_difficulty": "Normal",
+          "_difficultyRank": 3,
+          "_beatmapFilename": "OneSaber.dat",
+          "_noteJumpMovementSpeed": 12.5,
+          "_noteJumpStartBeatOffset": 0
+        }
+      ]
+    }
+  ]
+}

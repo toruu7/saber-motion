@@ -1,0 +1,23 @@
+# Portable Godot binary & download archive (too large for GitHub)
+tools/godot/
+tools/godot.zip
+
+# Godot import cache
+godot/.godot/
+
+# Android build caches & local SDK path
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+
+# User-dropped custom songs (keep songs/README.txt, ignore copyrighted audio)
+songs/*
+!songs/README.txt
+
+# OS / Python
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
